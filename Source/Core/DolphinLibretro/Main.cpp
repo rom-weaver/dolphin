@@ -883,3 +883,9 @@ void retro_cheat_set(unsigned index, bool enabled, const char *code)
   }, true);
 }
 } // extern "C"
+
+// retro_load_game returning false leaves RetroArch at its own menu, so say why on the page too.
+void Libretro::ReportLoadFailure(const char* reason)
+{
+  ShowBootFailureOnPage(reason);
+}
