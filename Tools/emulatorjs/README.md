@@ -18,7 +18,8 @@ Tools/emulatorjs/build-core.sh <core-archive.a> <name>
 Writes `$OUT_DIR/cores/<name>-thread-wasm.data` and `$OUT_DIR/cores/reports/<name>.json`.
 Environment: `PTHREAD_POOL_SIZE` (32), `STACK_SIZE` (8388608), `INITIAL_HEAP` (536870912),
 `HAVE_CHD` (0), `HAVE_AL` (0), `AUDIO` (rwebaudio or none), `ASYNC` (0), `CORE_EXTENSIONS`
-(comma list), `CORE_SAVE_EXT` (srm).
+(comma list), `CORE_SAVE_EXT` (srm), `EXTRA_EMCC_FLAGS` (extra emcc flags for this core only; becomes
+`EMCC_CFLAGS` for the RetroArch make, and `build-dolphin.sh` sets it).
 
 ## Build the Dolphin core (GameCube extensions only)
 
@@ -147,6 +148,8 @@ It passes them to the Node smoke as the fifth argument.
 `gcw_jit_stat(0..3)` counts instances, installed modules, translated blocks and rejected modules.
 The smoke prints these counts and fails when the JIT translates no block or rejects a module.
 `EXPECT_JIT=1` does the same check in the browser.
+
+## Worker crashes and audio
 
 Worker crashes: `patches/retroarch-export-thread-crashed.patch` exports `__emscripten_thread_crashed`.
 A pthread exception then shows the real error instead of a `ReferenceError`.
