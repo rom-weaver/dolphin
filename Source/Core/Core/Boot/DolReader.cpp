@@ -3,7 +3,10 @@
 
 #include "Core/Boot/DolReader.h"
 
+#include <algorithm>
 #include <cstring>
+#include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -15,6 +18,20 @@
 #include "Core/Boot/AncastTypes.h"
 #include "Core/HW/Memmap.h"
 #include "Core/System.h"
+
+namespace
+{
+// Returns the section's bytes padded to 32 bytes, clipped at the file end.
+// Returns nothing if the section's own bytes are not all in the file.
+std::optional<std::span<const u8>> GetSectionData(std::span<const u8> buffer, u32 offset, u32 size)
+{
+  if (buffer.size() < static_cast<u64>(offset) + size)
+    return std::nullopt;
+
+  const u64 aligned_size = Common::AlignUp(static_cast<u64>(size), 32);
+  return buffer.subspan(offset, std::min<u64>(aligned_size, buffer.size() - offset));
+}
+}  // namespace
 
 DolReader::DolReader(std::vector<u8> buffer) : BootExecutableReader(std::move(buffer))
 {
@@ -57,7 +74,7 @@ bool DolReader::Initialize(std::span<const u8> buffer)
     // apploaders/IOS align the size and work from there.
     // we will do the same, and prepare data to be read later with aligned sizes
     // yes it can read too much, but thats how apploaders/IOS work
-    // it will also cause the effect of the dol not loading once it is to be read out of bounds
+    // A section whose own bytes are not all in the file fails to load.
     const u64 section_size = Common::AlignUp(static_cast<u64>(m_dolheader.m_text_size[i]), 32);
     if (section_size != m_dolheader.m_text_size[i])
     {
@@ -67,17 +84,19 @@ bool DolReader::Initialize(std::span<const u8> buffer)
                    i);
     }
 
-    if (buffer.size() < m_dolheader.m_text_offset[i] + section_size)
+    const auto data =
+        GetSectionData(buffer, m_dolheader.m_text_offset[i], m_dolheader.m_text_size[i]);
+    if (!data)
       return false;
 
     auto& section = m_sections.emplace_back();
     section.m_address = m_dolheader.m_text_address[i];
     section.m_header_section_size = m_dolheader.m_text_size[i];
-    section.m_data = buffer.subspan(m_dolheader.m_text_offset[i], section_size);
+    section.m_data = *data;
 
     const u8* const begin = section.m_data.data();
-    const u8* const end = begin + section_size;
-    for (const u8* ptr = begin; ptr < end; ptr += 4)
+    const u8* const end = begin + section.m_data.size();
+    for (const u8* ptr = begin; ptr + 4 <= end; ptr += 4)
     {
       if ((Common::BitCastPtr<u32>(ptr) & HID4_mask) != HID4_pattern)
         continue;
@@ -93,7 +112,6 @@ bool DolReader::Initialize(std::span<const u8> buffer)
       continue;
 
     const u64 section_size = Common::AlignUp(static_cast<u64>(m_dolheader.m_data_size[i]), 32);
-    const u32 section_offset = m_dolheader.m_data_offset[i];
     if (section_size != m_dolheader.m_data_size[i])
     {
       WARN_LOG_FMT(BOOT,
@@ -102,13 +120,15 @@ bool DolReader::Initialize(std::span<const u8> buffer)
                    i);
     }
 
-    if (buffer.size() < section_offset + section_size)
+    const auto data =
+        GetSectionData(buffer, m_dolheader.m_data_offset[i], m_dolheader.m_data_size[i]);
+    if (!data)
       return false;
 
     auto& section = m_sections.emplace_back();
     section.m_address = m_dolheader.m_data_address[i];
     section.m_header_section_size = m_dolheader.m_data_size[i];
-    section.m_data = buffer.subspan(section_offset, section_size);
+    section.m_data = *data;
 
     // Check if this dol contains an ancast image
     // The ancast image will always be in the first data section

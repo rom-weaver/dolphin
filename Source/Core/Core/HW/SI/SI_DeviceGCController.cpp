@@ -98,8 +98,8 @@ int CSIDevice_GCController::RunBuffer(u8* buffer, int request_length)
   // GameID packet, no response needed, nothing to do
   // On real hardware, this is used to configure the BlueRetro controller
   // adapter, while licensed accessories ignore this command.
-  // Licensed controllers never answer it, so the transfer ends with no response. A length of 0
-  // keeps the transfer pending and SI reschedules it at once, so CoreTiming never leaves Advance.
+  // Licensed controllers never answer it, so the transfer ends with no response.
+  // Returning 0 would retry at once, and CoreTiming would never leave Advance.
   case EBufferCommands::CMD_SET_GAME_ID:
   {
     return -1;
