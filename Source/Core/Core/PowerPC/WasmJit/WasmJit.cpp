@@ -118,12 +118,12 @@ CoreTiming::CoreTimingManager* s_core_timing;
 Core::System* s_system;
 class WasmJit;
 WasmJit* s_jit;
-// Direct RAM access: effective addresses 0x80000000.. / 0xC0000000.. (the standard block address
-// translation (BAT) mapping that most games use) inside main RAM are read and written straight from Dolphin's RAM buffer, everything else
-// goes through the MMU helpers.
+// Direct RAM access: effective addresses 0x80000000.. and 0xC0000000.. inside main RAM are read and
+// written straight from Dolphin's RAM buffer. That is the standard block address translation (BAT)
+// mapping that most games use. Everything else goes through the MMU helpers.
 u32 s_ram_base;   // address of emulated RAM in WebAssembly memory
 u32 s_ram_limit;  // RAM size minus 8, so an 8-byte access cannot run past the end
-u32 s_ram_mask;             // RAM allocation (a power of two) minus 1
+u32 s_ram_mask;  // RAM allocation (a power of two) minus 1
 u32 s_l1_base, s_l1_size;  // locked L1 cache (games use it at 0xE0000000 as fast scratch memory)
 u32 s_dbat, s_vmem_base, s_vmem_mask;  // Dolphin's data BAT table and fake-VMEM area (0x7E000000)
 bool s_fast_bat = true;  // translate other addresses through the BAT table in generated code
