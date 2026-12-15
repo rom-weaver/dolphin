@@ -57,6 +57,12 @@ The core queues off-main-thread samples (Emscripten only) and `retro_run` drains
 
 ## Make a release
 
+CI does this for you. Push a tag that starts with `emulatorjs-v` (or publish a release for a new tag of that
+name in the GitHub web page), and `.github/workflows/emulatorjs-release.yml` builds that commit, packages it and
+uploads the assets to the release. It does not run the boot test.
+
+By hand:
+
 For a maintainer. Commit first, so the printed source commit matches the binaries.
 
 ```sh
