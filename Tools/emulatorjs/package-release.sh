@@ -27,11 +27,23 @@ need "$here/THIRD_PARTY_NOTICES"
 [ "$missing" -eq 0 ] || exit 1
 
 commit=$(git -C "$repo" rev-parse HEAD) || { echo "error: cannot read the source commit" >&2; exit 1; }
-# Read before copying, so a release directory inside the repository does not count as a change.
-dirty=$(git -C "$repo" status --porcelain)
+# SOURCE names this commit as the corresponding source, so tracked changes would make it wrong.
+if [ -n "$(git -C "$repo" status --porcelain --untracked-files=no)" ]; then
+  echo "error: tracked files have uncommitted changes; commit them, rebuild, then package" >&2
+  exit 1
+fi
 
 mkdir -p "$rel"
-for name in dolphin-thread-wasm.data dolphin.json dolphin-sys.zip NOTICE THIRD_PARTY_NOTICES SHA256SUMS; do
+rel_abs=$(cd "$rel" && pwd)
+# The old assets are removed before copying, which would delete an input that lives in the release directory.
+for input in "$data" "$report" "$sys" "$here/NOTICE"; do
+  if [ "$(cd "$(dirname "$input")" && pwd)" = "$rel_abs" ]; then
+    echo "error: the release directory holds an input ($input); choose another directory" >&2
+    exit 1
+  fi
+done
+
+for name in dolphin-thread-wasm.data dolphin.json dolphin-sys.zip NOTICE THIRD_PARTY_NOTICES SOURCE SHA256SUMS; do
   rm -f "$rel/$name"
 done
 cp "$data" "$rel/dolphin-thread-wasm.data"
@@ -39,12 +51,11 @@ cp "$report" "$rel/dolphin.json"
 cp "$sys" "$rel/dolphin-sys.zip"
 cp "$here/NOTICE" "$rel/NOTICE"
 cp "$here/THIRD_PARTY_NOTICES" "$rel/THIRD_PARTY_NOTICES"
+printf 'Dolphin source: https://github.com/rom-weaver/dolphin/tree/%s\n' "$commit" >"$rel/SOURCE"
+printf 'EmulatorJS/RetroArch source: the commit pinned in Tools/emulatorjs/env.sh at that tree\n' >>"$rel/SOURCE"
 
-(cd "$rel" && sha256sum dolphin-thread-wasm.data dolphin.json dolphin-sys.zip NOTICE THIRD_PARTY_NOTICES >SHA256SUMS)
+(cd "$rel" && sha256sum dolphin-thread-wasm.data dolphin.json dolphin-sys.zip NOTICE THIRD_PARTY_NOTICES SOURCE >SHA256SUMS)
 
 echo "release assets in $rel:"
 cat "$rel/SHA256SUMS"
 echo "source commit: $commit"
-if [ -n "$dirty" ]; then
-  echo "warning: the working tree has uncommitted changes; the binaries may not match $commit" >&2
-fi

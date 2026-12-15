@@ -70,8 +70,10 @@ gh release create <tag> "$OUT_DIR"/release/* --repo rom-weaver/dolphin
 ```
 
 `package-release.sh` copies `dolphin-thread-wasm.data`, `dolphin.json`, `dolphin-sys.zip`, `NOTICE` and
-`THIRD_PARTY_NOTICES` flat into the release directory and writes `SHA256SUMS`. It prints the source commit and warns on a
-dirty tree. It stops when an input is missing and uses no network. `OUT_DIR` is the build output directory
+`THIRD_PARTY_NOTICES` flat into the release directory. It adds `SOURCE`, which names the source commit, and writes
+`SHA256SUMS`. It stops when an input is missing, when tracked files have uncommitted changes, or when the release
+directory holds an input. It uses no network. Build from the commit you package, since the script cannot check
+which commit the binaries came from. `OUT_DIR` is the build output directory
 (see the top of this file). Update `THIRD_PARTY_NOTICES` when `Externals/` or the pinned RetroArch changes.
 
 ## Disc size

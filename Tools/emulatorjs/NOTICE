@@ -7,11 +7,11 @@ dolphin_libretro (core, dolphin-thread-wasm.data)
   the archive. The patches applied to it are in Tools/emulatorjs/patches/.
   It also links the third-party libraries listed in Externals/licenses.md, each under its own licence.
   Dolphin is GPL-2.0-or-later and RetroArch GPL-3.0-or-later, so the combined binary is distributed
-  under GPL-3.0. Corresponding source: the Dolphin commit printed by package-release.sh and the
+  under GPL-3.0. Corresponding source: the Dolphin commit named in the release's SOURCE file and the
   EmulatorJS/RetroArch commit pinned in Tools/emulatorjs/env.sh.
   The libraries linked into the core (Externals/, RetroArch's bundled code and the Emscripten
-  runtime) and the licence text each one requires are in THIRD_PARTY_NOTICES, shipped next to
-  this file in every release.
+  runtime), the BSD-licensed files inside Dolphin's own source tree, and the licence text each
+  one requires are in THIRD_PARTY_NOTICES, shipped next to this file in every release.
 
 dolphin-sys.zip (dolphin-emu/Sys/)
   GC/dsp_rom.bin, GC/dsp_coef.bin,
