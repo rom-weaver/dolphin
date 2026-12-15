@@ -137,7 +137,7 @@ try {
   const page = await browser.newPage({ viewport: { width: 1024, height: 768 } });
   if (expectAudio) await page.addInitScript(AUDIO_PROBE);
   page.on('console', (message) => consoleLines.push(`[${message.type()}] ${message.text()}`));
-  page.on('pageerror', (error) => consoleLines.push(`[pageerror] ${error.stack ?? error.message}`));
+  page.on('pageerror', (error) => consoleLines.push(`[pageerror] ${error.stack || error.message}`));
   page.on('requestfailed', (request) => consoleLines.push(`[requestfailed] ${request.url()}`));
 
   const romUrl = `/roms/${encodeURIComponent(basename(romFile))}`;
