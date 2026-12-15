@@ -2,7 +2,8 @@
 // Boots a ROM with a locally built core in headless Chromium through EmulatorJS and
 // checks that the game-start event fires and the canvas is not blank.
 // usage: boot-test.mjs <core> <rom-file> <out-dir>
-// env: EJS_DATA_DIR (required), PLAYWRIGHT_DIR (dir containing node_modules/playwright), BOOT_TIMEOUT_MS
+// env: EXPECT_AUDIO=1 also requires a running AudioContext and a stream of sample batches,
+//      EJS_DATA_DIR (required), PLAYWRIGHT_DIR (dir containing node_modules/playwright), BOOT_TIMEOUT_MS
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -22,6 +23,53 @@ if (!playwrightDir) {
 const BOOT_TIMEOUT_MS = Number(process.env.BOOT_TIMEOUT_MS ?? 120000);
 const MIN_DISTINCT_COLORS = 2;
 const SETTLE_MS = 3000;
+const AUDIO_WINDOW_MS = 2500;
+const MIN_AUDIO_ADVANCE_SEC = 2;
+const expectAudio = process.env.EXPECT_AUDIO === '1';
+
+// Records every AudioContext and the sample buffers the core creates on it.
+const AUDIO_PROBE = () => {
+  const probe = { contexts: [], batches: 0, frames: 0, peak: 0 };
+  window.audioProbe = probe;
+  const OriginalContext = window.AudioContext;
+  window.AudioContext = class extends OriginalContext {
+    constructor(...args) {
+      super(...args);
+      probe.contexts.push(this);
+    }
+    createBuffer(channels, frames, rate) {
+      const buffer = super.createBuffer(channels, frames, rate);
+      probe.batches += 1;
+      probe.frames += frames;
+      const getChannelData = buffer.getChannelData.bind(buffer);
+      buffer.getChannelData = (channel) => {
+        const data = getChannelData(channel);
+        probe.pending = probe.pending ?? [];
+        probe.pending.push(data);
+        return data;
+      };
+      return buffer;
+    }
+  };
+};
+
+// Snapshot of the probe; peak is read from buffers after the core has filled them.
+const readAudioProbe = () => {
+  const probe = window.audioProbe;
+  for (const data of probe.pending ?? []) {
+    for (const sample of data) probe.peak = Math.max(probe.peak, Math.abs(sample));
+  }
+  probe.pending = [];
+  const context = probe.contexts[0];
+  return {
+    contexts: probe.contexts.length,
+    state: context?.state,
+    currentTime: context?.currentTime,
+    batches: probe.batches,
+    frames: probe.frames,
+    peak: probe.peak,
+  };
+};
 
 const { chromium } = createRequire(join(resolve(playwrightDir), 'package.json'))('playwright');
 const serveScript = join(dirname(fileURLToPath(import.meta.url)), 'serve.mjs');
@@ -59,6 +107,22 @@ async function countDistinctColors(browser, png) {
   return count;
 }
 
+// Passes when the context runs, its clock advances, and sample batches keep arriving.
+async function checkAudio(page) {
+  const before = await page.evaluate(readAudioProbe);
+  await page.waitForTimeout(AUDIO_WINDOW_MS);
+  const after = await page.evaluate(readAudioProbe);
+  console.log(`audio before: ${JSON.stringify(before)}`);
+  console.log(`audio after:  ${JSON.stringify(after)}`);
+  const isLive =
+    after.state === 'running' &&
+    after.currentTime - before.currentTime >= MIN_AUDIO_ADVANCE_SEC - 0.5 &&
+    after.batches > before.batches &&
+    after.frames > before.frames;
+  if (!isLive) console.error('audio path is not live');
+  return isLive;
+}
+
 await mkdir(outDir, { recursive: true });
 const server = startServer(dirname(resolve(romFile)));
 const consoleLines = [];
@@ -71,6 +135,7 @@ try {
     args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--autoplay-policy=no-user-gesture-required'],
   });
   const page = await browser.newPage({ viewport: { width: 1024, height: 768 } });
+  if (expectAudio) await page.addInitScript(AUDIO_PROBE);
   page.on('console', (message) => consoleLines.push(`[${message.type()}] ${message.text()}`));
   page.on('pageerror', (error) => consoleLines.push(`[pageerror] ${error.stack ?? error.message}`));
   page.on('requestfailed', (request) => consoleLines.push(`[requestfailed] ${request.url()}`));
@@ -86,6 +151,7 @@ try {
   console.log(`game started; distinct colors in screenshot: ${distinctColors}`);
   exitCode = distinctColors >= MIN_DISTINCT_COLORS ? 0 : 1;
   if (exitCode) console.error('screenshot looks blank');
+  if (expectAudio && !(await checkAudio(page))) exitCode = 1;
 } catch (error) {
   console.error(`boot failed: ${error.message}`);
   await browser?.contexts()[0]?.pages()[0]?.screenshot({ path: join(outDir, 'failure.png') }).catch(() => {});

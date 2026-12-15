@@ -16,7 +16,7 @@ Tools/emulatorjs/build-core.sh <core-archive.a> <name>
 
 Writes `$OUT_DIR/cores/<name>-thread-wasm.data` and `$OUT_DIR/cores/reports/<name>.json`.
 Environment: `PTHREAD_POOL_SIZE` (32), `STACK_SIZE` (134217728), `INITIAL_HEAP` (536870912),
-`HAVE_CHD` (0), `HAVE_AL` (0), `HAVE_AUDIOWORKLET` (0), `ASYNC` (0), `CORE_EXTENSIONS`
+`HAVE_CHD` (0), `HAVE_AL` (0), `AUDIO` (rwebaudio or none), `ASYNC` (0), `CORE_EXTENSIONS`
 (comma list), `CORE_SAVE_EXT` (srm).
 
 ## Proof core (fceumm_local)
@@ -44,7 +44,7 @@ event does not fire or the screenshot is blank.
 
 ## Audio
 
-The default build has no audio driver (`HAVE_AL=0`, `HAVE_AUDIOWORKLET=0`, `ASYNC=0`).
-`HAVE_AL=1` forces asyncify, `HAVE_RWEBAUDIO=1` fails to link at this RetroArch commit
-(`audio_rwebaudio` undefined), and `HAVE_AUDIOWORKLET=1` aborts at runtime because the worklet
-fails to initialise.
+Audio uses the rwebaudio driver (`AUDIO=rwebaudio`, default); `AUDIO=none` builds without audio.
+`patches/retroarch-rwebaudio-emulatorjs.patch` is applied to the RetroArch build tree by
+`build-core.sh`: it compiles `rwebaudio.c` under `EMULATORJS=1` and adds the missing
+`platform_emscripten_get_browser`. `EXPECT_AUDIO=1` makes `boot-test.mjs` check the audio path.

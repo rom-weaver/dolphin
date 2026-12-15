@@ -6,7 +6,7 @@ set -euo pipefail
 
 usage() {
   echo "usage: $0 <core-archive.a> <name>" >&2
-  echo "env: PTHREAD_POOL_SIZE STACK_SIZE INITIAL_HEAP HAVE_CHD HAVE_AL HAVE_AUDIOWORKLET ASYNC" >&2
+  echo "env: PTHREAD_POOL_SIZE STACK_SIZE INITIAL_HEAP HAVE_CHD HAVE_AL AUDIO ASYNC" >&2
   echo "     CORE_EXTENSIONS (comma list, default empty) CORE_SAVE_EXT (default srm) OUT_DIR DEPS_DIR" >&2
   exit 2
 }
@@ -22,9 +22,15 @@ PTHREAD_POOL_SIZE=${PTHREAD_POOL_SIZE:-32}
 STACK_SIZE=${STACK_SIZE:-134217728}
 INITIAL_HEAP=${INITIAL_HEAP:-536870912}
 HAVE_CHD=${HAVE_CHD:-0}
-# HAVE_AL=1 makes the RetroArch Makefile force ASYNC=1 (asyncify). The audio worklet driver aborts under ASYNC=0 (see README), so audio is off by default.
+# HAVE_AL=1 makes the RetroArch Makefile force ASYNC=1 (asyncify), so audio uses rwebaudio
+# (patches/retroarch-rwebaudio-emulatorjs.patch builds it under EMULATORJS). AUDIO=none disables audio.
 HAVE_AL=${HAVE_AL:-0}
-HAVE_AUDIOWORKLET=${HAVE_AUDIOWORKLET:-0}
+AUDIO=${AUDIO:-rwebaudio}
+case "$AUDIO" in
+  rwebaudio) HAVE_RWEBAUDIO=1 ;;
+  none) HAVE_RWEBAUDIO=0 ;;
+  *) die "AUDIO must be rwebaudio or none: $AUDIO" ;;
+esac
 ASYNC=${ASYNC:-0}
 CORE_EXTENSIONS=${CORE_EXTENSIONS:-}
 CORE_SAVE_EXT=${CORE_SAVE_EXT:-srm}
@@ -48,9 +54,16 @@ fi
 make_args=(
   -f Makefile.emulatorjs
   HAVE_CHD="$HAVE_CHD" HAVE_THREADS=1 PTHREAD_POOL_SIZE="$PTHREAD_POOL_SIZE"
-  ASYNC="$ASYNC" HAVE_AL="$HAVE_AL" HAVE_AUDIOWORKLET="$HAVE_AUDIOWORKLET" HAVE_OPENGLES3=1
+  ASYNC="$ASYNC" HAVE_AL="$HAVE_AL" HAVE_RWEBAUDIO="$HAVE_RWEBAUDIO" HAVE_OPENGLES3=1
   STACK_SIZE="$STACK_SIZE" INITIAL_HEAP="$INITIAL_HEAP" TARGET="${name}_libretro.js"
 )
+
+for patch in "$TOOLS_DIR"/patches/*.patch; do
+  if git -C "$tree" apply --check --reverse "$patch" 2>/dev/null; then
+    continue
+  fi
+  git -C "$tree" apply "$patch" || die "cannot apply $patch"
+done
 
 # The Makefile does not track flag changes, so objects built with other flags are discarded.
 stamp=$tree/.make-args

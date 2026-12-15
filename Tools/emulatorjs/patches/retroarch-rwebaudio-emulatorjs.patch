@@ -1,0 +1,30 @@
+diff --git a/Makefile.common b/Makefile.common
+index 91c7917194..74ec4cba9a 100644
+--- a/Makefile.common
++++ b/Makefile.common
+@@ -787,6 +787,9 @@ ifeq ($(EMULATORJS), 1)
+    ifeq ($(HAVE_AUDIOWORKLET), 1)
+       OBJ += audio/drivers/audioworklet.o
+    endif
++   ifeq ($(HAVE_RWEBAUDIO), 1)
++      OBJ += audio/drivers/rwebaudio.o
++   endif
+ else ifeq ($(HAVE_EMSCRIPTEN), 1)
+    OBJ += frontend/drivers/platform_emscripten.o \
+           input/drivers/rwebinput_input.o \
+diff --git a/frontend/drivers/platform_emulatorjs.c b/frontend/drivers/platform_emulatorjs.c
+index 7f3f4501d2..c7bf18bd6f 100644
+--- a/frontend/drivers/platform_emulatorjs.c
++++ b/frontend/drivers/platform_emulatorjs.c
+@@ -316,6 +316,11 @@ unsigned platform_emscripten_get_min_sleep_ms(void)
+    return 5;
+ }
+ 
++enum platform_emscripten_browser platform_emscripten_get_browser(void)
++{
++   return emscripten_platform_data->browser;
++}
++
+ bool platform_emscripten_has_async_atomics(void)
+ {
+    return emscripten_platform_data->has_async_atomics;
