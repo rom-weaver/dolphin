@@ -122,23 +122,21 @@ WasmJit* s_jit;
 // mapping that most games use. Everything else goes through the MMU helpers.
 u32 s_ram_base;            // address of emulated RAM in WebAssembly memory
 u32 s_ram_limit;           // RAM size minus 8, so an 8-byte access cannot run past the end
-u32 s_ram_mask;            // RAM allocation (a power of two) minus 1
 u32 s_l1_base, s_l1_size;  // locked L1 cache (games use it at 0xE0000000 as fast scratch memory)
 u32 s_dbat, s_vmem_base, s_vmem_mask;  // Dolphin's data BAT table and fake-VMEM area (0x7E000000)
 // Fixed feature toggles. The "off" paths are kept for bisecting JIT bugs and are untested.
-// s_fast_bat translates other addresses through the BAT table in generated code.
-constexpr bool s_fast_bat = true;
-constexpr bool s_direct_abi = true;
+// FAST_BAT translates other addresses through the BAT table in generated code.
+constexpr bool FAST_BAT = true;
+constexpr bool DIRECT_ABI = true;
 // Block chaining: at the end of a block, look up the next block in Dolphin's fast block map and
 // tail-call it while the time slice lasts, instead of returning to C++ for every block.
 bool s_chain = true;  // switched off when the engine has no tail calls (probed once at start)
 u32 s_fast_map;       // address of JitBaseBlockCache's fast block map (fallback variant)
-constexpr bool s_chain_ext = true;
-constexpr bool s_region_lazy = true;
-constexpr bool s_fast_l1 = true;  // direct access to the locked cache at 0xE0000000
-u32 s_gp_batch = 256;             // gather pipe bytes collected before the FIFO hand-over
-constexpr bool s_fast_ram = true, s_fast_psq = true, s_cache_cr = true, s_lazy_regs = true,
-               s_regions = true;
+constexpr bool CHAIN_EXT = true;
+constexpr bool REGION_LAZY = true;
+constexpr bool FAST_L1 = true;  // direct access to the locked cache at 0xE0000000
+u32 s_gp_batch = 256;           // gather pipe bytes collected before the FIFO hand-over
+constexpr bool FAST_RAM = true, FAST_PSQ = true, CACHE_CR = true, LAZY_REGS = true, REGIONS = true;
 // Counters for gcw_jit_stat(): the CPU thread writes, anything can read (shared memory).
 volatile u32 s_stat_jits, s_stat_modules, s_stat_blocks, s_stat_rejected;
 }  // namespace
@@ -361,17 +359,15 @@ EM_JS(void, gcw_jit_release, (int idx), {
 
 namespace
 {
-void CountModule(bool installed, size_t blocks)
+void CountInstalledModule(size_t blocks)
 {
-  if (installed)
-  {
-    s_stat_modules = s_stat_modules + 1;
-    s_stat_blocks = s_stat_blocks + static_cast<u32>(blocks);
-  }
-  else
-  {
-    s_stat_rejected = s_stat_rejected + 1;
-  }
+  s_stat_modules = s_stat_modules + 1;
+  s_stat_blocks = s_stat_blocks + static_cast<u32>(blocks);
+}
+
+void CountRejectedModule()
+{
+  s_stat_rejected = s_stat_rejected + 1;
 }
 
 // ---- a very small WebAssembly binary writer
@@ -467,6 +463,7 @@ enum
   FN_MFTB,
   FN_COUNT
 };
+static_assert(std::size(s_helpers) == FN_COUNT, "one helper pointer per FN_* import");
 
 class Gen
 {
@@ -640,7 +637,7 @@ public:
   bool cused[8] = {}, cdirty[8] = {}, fc_used[8] = {}, fc_dirty[8] = {};
   void CRF(u32 f)
   {
-    if (!s_cache_cr)
+    if (!CACHE_CR)
     {
       I32(cr(f));
       ld64();
@@ -652,7 +649,7 @@ public:
   }  // push i64
   void setCR(u32 f)  // pop i64
   {
-    if (!s_cache_cr)
+    if (!CACHE_CR)
     {
       set(L0);
       A(cr(f));
@@ -807,7 +804,7 @@ public:
     c.uleb(s_ram_base);
   }
   // locked cache: 0xE0000000 + n with the whole access inside it (MMU.cpp does the same check)
-  bool UseL1() const { return s_l1_size != 0 && s_fast_l1; }
+  bool UseL1() const { return s_l1_size != 0 && FAST_L1; }
   void L1Check(u32 size)
   {
     get(T0);
@@ -830,7 +827,7 @@ public:
   }
   // Other addresses (games that map memory with their own BATs, or Dolphin's fake VMEM at
   // 0x7E000000): translate like MMU.cpp does, M0 = host pointer for a `size`-byte access, or 0
-  bool UseMap() const { return s_fast_bat; }
+  bool UseMap() const { return FAST_BAT; }
   void MapPtr(u32 size)
   {
     A(addr(&s_ppc->msr));
@@ -937,7 +934,7 @@ public:
   // kind: 0 u8, 1/2 u16, 3 u32. Pushes the (zero-extended) i32 value.
   void Read(int kind)
   {
-    if (!s_fast_ram)
+    if (!FAST_RAM)
     {
       get(T0);
       call(kind == 0 ? FN_R8 : kind == 3 ? FN_R32 : FN_R16);
@@ -1033,7 +1030,7 @@ public:
   }
   void Read64()  // pushes i64
   {
-    if (!s_fast_ram)
+    if (!FAST_RAM)
     {
       get(T0);
       call(FN_R64);
@@ -1115,7 +1112,7 @@ public:
   // value in local `v` (i32), kind: 0 u8, 1 u16, 3 u32
   void Write(int kind, int v)
   {
-    if (!s_fast_ram)
+    if (!FAST_RAM)
     {
       get(v);
       get(T0);
@@ -1226,7 +1223,7 @@ public:
   }
   void Write64(int v)  // value in i64 local `v`
   {
-    if (!s_fast_ram)
+    if (!FAST_RAM)
     {
       get(v);
       get(T0);
@@ -1418,7 +1415,7 @@ public:
     else
       I32(d);
     set(T0);
-    direct = s_direct_abi && (ra == 1 || ra == 2 || ra == 13);
+    direct = DIRECT_ABI && (ra == 1 || ra == 2 || ra == 13);
   }
   // EABI: r1 (stack), r2 and r13 (small data areas) usually point into main RAM. Accesses based on
   // them emit only the RAM range check and the helper call, not the locked cache or BAT code.
@@ -1585,7 +1582,7 @@ public:
       I32(d);
     tee(T0);
     set(T3);
-    direct = s_direct_abi && (ra == 1 || ra == 2 || ra == 13);
+    direct = DIRECT_ABI && (ra == 1 || ra == 2 || ra == 13);
     A(spr(SPR_GQR0 + i));
     ld32();
     I32(mask);
@@ -1726,7 +1723,7 @@ public:
   // crand / crandc / creqv / crnand / crnor / cror / crorc / crxor on Dolphin's CR format
   bool CrLogic(u32 inst, u32 sub)
   {
-    if (!s_cache_cr)
+    if (!CACHE_CR)
       return false;
     const u32 d = (inst >> 21) & 31, a = (inst >> 16) & 31, b = (inst >> 11) & 31;
     CRBit(a);
@@ -2240,12 +2237,12 @@ public:
     case 57:
     case 60:
     case 61:  // psq_l, psq_lu, psq_st, psq_stu
-      if (!s_fast_psq || (opcd & 1 && ra == 0))
+      if (!FAST_PSQ || (opcd & 1 && ra == 0))
         return false;
       return Psq(o, opcd >= 60, opcd & 1);
     case 46:  // lmw
     case 47:  // stmw
-      if (!s_fast_ram)
+      if (!FAST_RAM)
         return false;
       Multiple(o, opcd == 47);
       return true;
@@ -2676,13 +2673,13 @@ public:
       End();
       return true;
     case 1014:  // dcbz
-      if (!s_fast_ram || s_ppc->m_enable_dcache || Config::Get(Config::MAIN_LOW_DCBZ_HACK))
+      if (!FAST_RAM || s_ppc->m_enable_dcache || Config::Get(Config::MAIN_LOW_DCBZ_HACK))
         return false;
       Dcbz(o);
       return true;
     case 54:   // dcbst
     case 470:  // dcbi
-      if (!s_fast_ram || s_ppc->m_enable_dcache)
+      if (!FAST_RAM || s_ppc->m_enable_dcache)
         return false;
       CacheNop(o, sub == 470);
       return true;
@@ -3208,7 +3205,7 @@ public:
     op(0x4A);
     A(addr(&s_ppc->Exceptions));
     ld32();
-    I32(s_chain_ext ? ~u32(EXCEPTION_EXTERNAL_INT | EXCEPTION_DECREMENTER) : ~0u);
+    I32(CHAIN_EXT ? ~u32(EXCEPTION_EXTERNAL_INT | EXCEPTION_DECREMENTER) : ~0u);
     op(0x71);
     op(0x45);
     op(0x71);
@@ -3270,7 +3267,7 @@ public:
   void Function(const Block& blk)
   {
     // pass 1: find the registers the block uses / writes (its code is thrown away)
-    lazy = s_lazy_regs && !BranchesToStart(blk);
+    lazy = LAZY_REGS && !BranchesToStart(blk);
     pass2 = false;
     std::fill(std::begin(first_g), std::end(first_g), -1);
     std::fill(std::begin(first_f), std::end(first_f), -1);
@@ -3723,7 +3720,6 @@ public:
     s_vmem_base = static_cast<u32>(reinterpret_cast<uintptr_t>(m_system.GetMemory().GetFakeVMEM()));
     s_vmem_mask = s_vmem_base ? m_system.GetMemory().GetFakeVMemMask() : 0;
     s_ram_limit = m_system.GetMemory().GetRamSizeReal() - 8;
-    s_ram_mask = m_system.GetMemory().GetRamMask();
     s_fast_map =
         static_cast<u32>(reinterpret_cast<uintptr_t>(m_block_cache.GetFastBlockMapFallback()));
     // only the fallback map layout is handled, and chaining needs WebAssembly tail calls
@@ -3846,7 +3842,7 @@ public:
   std::vector<Block*> BuildRegion(Block* entry)
   {
     std::vector<Block*> out{entry};
-    if (!s_regions)
+    if (!REGIONS)
       return out;
     for (size_t q = 0; q < out.size() && out.size() < MAX_REGION; q++)
     {
@@ -4126,7 +4122,7 @@ private:
         bool loops = false;
         for (const Block* mb : members)
           loops |= Gen::StaticSelfLoop(*mb);
-        if (s_region_lazy && !loops)
+        if (REGION_LAZY && !loops)
           gen.RegionLazy(members);
         else
           gen.Region(members);
@@ -4183,12 +4179,12 @@ private:
       {
         const char* name;
         u8 type;
-      } fns[FN_COUNT] = {{"interp", 1},  {"r8", 2},      {"r16", 2},    {"r32", 2},
-                         {"w8", 1},      {"w16", 1},     {"w32", 1},    {"checkexc", 3},
-                         {"idle", 3},    {"perf", 4},    {"r64", 5},    {"w64", 6},
-                         {"io_r16", 2},  {"io_r32", 2},  {"io_w16", 1}, {"io_w32", 1},
-                         {"gpcheck", 3}, {"frsqrte", 7}, {"fres", 7},   {"dcbf", 0},
-                         {"mftb", 2}};
+      } fns[] = {{"interp", 1}, {"r8", 2},      {"r16", 2},      {"r32", 2},    {"w8", 1},
+                 {"w16", 1},    {"w32", 1},     {"checkexc", 3}, {"idle", 3},   {"perf", 4},
+                 {"r64", 5},    {"w64", 6},     {"io_r16", 2},   {"io_r32", 2}, {"io_w16", 1},
+                 {"io_w32", 1}, {"gpcheck", 3}, {"frsqrte", 7},  {"fres", 7},   {"dcbf", 0},
+                 {"mftb", 2}};
+      static_assert(std::size(fns) == FN_COUNT, "one import per FN_* helper");
       for (const auto& f : fns)
       {
         im.str("e");
@@ -4225,7 +4221,10 @@ private:
                                         static_cast<int>(batch.size()), indices.data(),
                                         m_reset_table, s_helpers) != 0;
     m_reset_table = false;
-    CountModule(ok, batch.size());
+    if (ok)
+      CountInstalledModule(batch.size());
+    else
+      CountRejectedModule();
     for (size_t i = 0; i < batch.size(); i++)
     {
       Block* blk = batch[i];
