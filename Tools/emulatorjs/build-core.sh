@@ -62,7 +62,7 @@ make_args=(
   STACK_SIZE="$STACK_SIZE" INITIAL_HEAP="$INITIAL_HEAP" TARGET="${name}_libretro.js"
 )
 
-# Per file, so a reused tree that has an older version of a patch still picks up the new files.
+# Apply per file, so a reused tree with an older patch still gets new files.
 for patch in "$TOOLS_DIR"/patches/*.patch; do
   for file in $(sed -n 's|^diff --git a/\(.*\) b/.*|\1|p' "$patch"); do
     if git -C "$tree" apply --check --reverse --include="$file" "$patch" 2>/dev/null; then

@@ -43,7 +43,7 @@ The page maps it with `EJS_externalFiles = { '/home/web_user/retroarch/system/':
 trailing-slash key means "extract the archive into this directory".
 
 The zip holds only what a GameCube boot reads: `GC/`, `GameSettings/`, `Shaders/`, `codehandler.bin` and the
-OSD font (`Resources/OSD_Font.ttf` and its copyright file), plus `dolphin-emu/NOTICE` ([NOTICE](NOTICE) lists the
+on-screen display (OSD) font (`Resources/OSD_Font.ttf` and its copyright file), plus `dolphin-emu/NOTICE` ([NOTICE](NOTICE) lists the
 licences). Themes, flags, title databases and `Wii/` are left out: 2,642 entries and 3.28 MB became 1,945 entries
 and 1.19 MB.
 
@@ -62,23 +62,25 @@ writes it into the in-memory file system (MEMFS), so the file is held in browser
 `memfs-own-disc.js` (a core `--pre-js` added by `build-dolphin.sh`) makes MEMFS keep that array for files of
 16 MiB or more instead of copying it with `.slice()`. That saves one full copy.
 
-Peak RSS of the Chromium process tree (0.5 s samples) from browser launch to game start, with a sparse synthetic
-disc (magic at 0x1C, ID GXTE01, Null renderer; such a disc never runs):
+Peak resident set size (RSS) of the Chromium process tree, sampled every 0.5 s.
+Measured from browser launch to game start.
+The disc is sparse and synthetic: magic at 0x1C, ID GXTE01, Null renderer. Such a disc never runs.
+The figures are Chromium only.
 
-| disc | before (spike) | now |
-|---|---|---|
-| gxtest.dol (baseline) | n/a | 0.95 GiB at start, 1.40 GiB after a 20 s soak |
-| 500 MB | 2.1 GiB | 1.26 GiB |
-| 1.4 GB | 3.9 GiB | 2.44 GiB |
+| disc | peak RSS |
+|---|---|
+| gxtest.dol (baseline) | 0.95 GiB at start, 1.40 GiB after a 20 s soak |
+| 500 MB | 1.26 GiB |
+| 1.4 GB | 2.44 GiB |
 
-The "before" numbers are Firefox or Chromium spike figures from the earlier build; this run measured Chromium only.
 The 1.4 GB case still needs about 2.4 GiB. A page that also keeps the disc as a Blob needs more.
 
 ## Test discs
 
-Not in the repository (fetched into `~/.cache/agents/fixtures/<name>/` with a `README.txt` that records the
-URL and licence): the 240p Test Suite GX GameCube build (GPL-2.0, Artemio Urbina) and a Swiss
-(emukidid/swiss-gc, GPL-2.0) release ISO. Both are untrusted data.
+Not in the repository. Fetch them into `~/.cache/agents/fixtures/<name>/`, which has a `README.txt` with the URL and licence.
+The first is the 240p Test Suite GX GameCube build (GPL-2.0, Artemio Urbina).
+The second is a Swiss release ISO (emukidid/swiss-gc, GPL-2.0).
+Both are untrusted data.
 
 ## Proof core: the NES `fceumm` fork (`fceumm_local`)
 
@@ -109,10 +111,13 @@ Writes `screenshot.png` and `console.log` to `<out-dir>`.
 Exits non-zero if the game-start event does not fire or the screenshot is blank.
 `EXPECT_AUDIO=1` also checks the audio path (running context, clock advancing, sample batches arriving).
 `EXPECT_VOLUME=1` checks that EmulatorJS's volume and mute drive the core's audio gain node
-(`Module.AL.currentCtx.sources[0].gain`): the start value equals EmulatorJS's volume (0 when it starts muted),
-then volume 0, 0.5 and mute read back 0, 0.5 and 0, and the core's buffer sources connect to that gain, which connects to the output
-(reported as unverified, not failed, when the core connected no buffer sources). `EXPECT_AUDIO_PEAK=1` (with `EXPECT_AUDIO=1`) also requires a nonzero sample peak, so the
-title must make sound; gxtest is silent. `KEYS=wait=2000,ArrowDown,z` presses keys after game start
+(`Module.AL.currentCtx.sources[0].gain`). The start value equals EmulatorJS's volume, or 0 when it starts muted.
+Volume 0, volume 0.5 and mute read back 0, 0.5 and 0.
+It also checks that the core's buffer sources connect to that gain.
+It also checks that the gain connects to the output.
+With no buffer sources, it reports routing as unverified instead of failing.
+`EXPECT_AUDIO_PEAK=1` (with `EXPECT_AUDIO=1`) also requires a nonzero sample peak.
+The title must make sound; gxtest is silent. `KEYS=wait=2000,ArrowDown,z` presses keys after game start
 (EmulatorJS maps Enter to Start, arrows to the D-pad, `z` to A and `x` to B).
 The run ends with `peak browser RSS`, the process tree sampled every 0.5 s (also printed at game start).
 `SYSTEM_ZIP=<file>` and `CORE_OPTIONS=key=value,key=value` pass the system zip and core options to the page

@@ -1,5 +1,5 @@
-// Core --pre-js. EmulatorJS writes the whole disc with FS.writeFile(path, data) and no canOwn,
-// so MEMFS copies it with .slice(). For a large Uint8Array let MEMFS keep the array instead.
+// Core --pre-js. EmulatorJS writes the whole disc with FS.writeFile(path, data) and no canOwn.
+// MEMFS then copies it with .slice(). For a large Uint8Array, let MEMFS keep the array instead.
 // EmulatorJS does not touch the array after the write.
 Module["preRun"] = [].concat(Module["preRun"] || [], () => {
   const OWN_MIN_BYTES = 16 * 1024 * 1024;

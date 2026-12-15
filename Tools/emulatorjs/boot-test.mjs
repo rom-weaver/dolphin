@@ -24,8 +24,9 @@
 //        or wait=<ms>. EmulatorJS maps keys to a RetroPad: Enter Start, arrows D-pad, z A, x B.
 //        Example: KEYS=wait=2000,ArrowDown,z
 //      EXPECT_VOLUME=1 fails unless EmulatorJS's volume and mute control the core's gain node
-//        (Module.AL.currentCtx.sources[0].gain) and the core's audio passes through it to the output:
-//        the start value, volume 0, volume 0.5, and mute
+//        (Module.AL.currentCtx.sources[0].gain). It checks the start value, volume 0, volume 0.5, and mute.
+//        Routing is checked only if the core connects buffer sources: then it also fails unless their
+//        audio reaches the output through that gain. With no buffer sources, routing is reported as unverified.
 //      BROWSER=chromium|firefox (default chromium). Firefox needs a display and software GL:
 //        LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a ... ; FIREFOX_EXECUTABLE=<path to firefox> (required)
 import { execFileSync, spawn } from 'node:child_process';
@@ -137,9 +138,9 @@ if (browserName === 'firefox' && (!firefoxExecutable || !existsSync(firefoxExecu
 const nullVideo = coreOptions.some(([, value]) => value === 'Null');
 const IGNORED_PAGE_ERRORS = [/Wake Lock/i];
 
-// Records every AudioContext, the sample buffers the core creates on it (their samples only when
-// recordSamples, since nothing else drains them), where its buffer sources connect, and which gain
-// nodes reach the output.
+// Records each AudioContext and the sample buffers the core creates on it.
+// Samples are kept only when recordSamples is set, since nothing else drains them.
+// It also records where buffer sources connect and which gain nodes reach the output.
 const AUDIO_PROBE = (recordSamples) => {
   const probe = {
     contexts: [],
@@ -235,7 +236,8 @@ function startServer(romDir) {
   return { child, ready };
 }
 
-// Sums the RSS of the browser process tree (this process's descendants, minus the static server), in KiB.
+// Sums the resident set size (RSS) of the browser process tree, in KiB.
+// Leaves out the static server and its children.
 function browserRssKb(serverPid) {
   const rows = execFileSync('ps', ['-eo', 'pid=,ppid=,rss='], { encoding: 'utf8' })
     .trim().split('\n').map((line) => line.trim().split(/\s+/).map(Number));
@@ -506,9 +508,9 @@ try {
   const romUrl = `/roms/${encodeURIComponent(basename(romFile))}`;
   const optionParams = coreOptions.map(([key, value]) => `&opt.${encodeURIComponent(key)}=${encodeURIComponent(value)}`).join('');
   await page.goto(`${baseUrl}/?core=${encodeURIComponent(core)}&rom=${encodeURIComponent(romUrl)}${optionParams}`);
-  // Fixed when the document is created, so one read after load is enough; a timed wait flaked on a busy host.
+  // The value is fixed when the document is created, so one read after load is enough.
   if (!(await page.evaluate(() => window.crossOriginIsolated))) {
-    throw new Error('page is not cross-origin isolated (check the COOP/COEP headers)');
+    throw new Error('page is not cross-origin isolated (check the Cross-Origin-Opener-Policy and Cross-Origin-Embedder-Policy headers)');
   }
   await page.waitForFunction(() => window.ejsGameStarted === true, null, { timeout: BOOT_TIMEOUT_MS });
   console.log(`peak browser RSS until game start ${(peakRssKb / 1024).toFixed(0)} MiB`);

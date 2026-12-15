@@ -24,8 +24,8 @@ CORE_EXTENSIONS=elf,dol,gcm,iso,tgc,ciso,gcz,rvz,wia \
 stage=$OUT_DIR/build/dolphin/sys-stage
 rm -rf "$stage"
 mkdir -p "$stage/dolphin-emu"
-# Only what a GameCube boot reads: GC/ (DSP ROMs, fonts), GameSettings/, Shaders/, codehandler.bin and the
-# OSD font (OnScreenUI.cpp). Themes, flags, title databases and Wii/ stay out. See NOTICE.
+# Copy only what a GameCube boot reads, including the on-screen display (OSD) font (OnScreenUI.cpp).
+# Themes, flags, title databases and Wii/ stay out. See NOTICE.
 sys_dest=$stage/dolphin-emu/Sys
 mkdir -p "$sys_dest/Resources"
 cp -r "$REPO_ROOT/Data/Sys/GC" "$REPO_ROOT/Data/Sys/GameSettings" "$REPO_ROOT/Data/Sys/Shaders" \
