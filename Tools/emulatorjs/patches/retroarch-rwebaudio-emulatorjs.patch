@@ -28,3 +28,44 @@ index 7f3f4501d2..c7bf18bd6f 100644
  bool platform_emscripten_has_async_atomics(void)
  {
     return emscripten_platform_data->has_async_atomics;
+diff --git a/emscripten/library_rwebaudio.js b/emscripten/library_rwebaudio.js
+--- a/emscripten/library_rwebaudio.js
++++ b/emscripten/library_rwebaudio.js
+@@ -9,6 +9,7 @@
+       EXTRA_LATENCY_SEC_CHROME: 0,
+       PLATFORM_EMSCRIPTEN_BROWSER_CHROMIUM: 1,
+       context: null,
++      gain: null,
+       contextRunning: false,
+       nonblock: false,
+       endTime: 0,
+@@ -38,6 +39,12 @@
+       if (!ac) return 0;
+ 
+       RWA.context = new ac();
++      /* EmulatorJS drives volume, mute and recording through Module.AL.currentCtx (OpenAL shape) */
++      RWA.gain = RWA.context.createGain();
++      RWA.gain.connect(RWA.context.destination);
++      /* EmulatorJS applied its volume before this context existed */
++      if (typeof EJS_emulator !== "undefined" && EJS_emulator) RWA.gain.gain.value = EJS_emulator.muted ? 0 : EJS_emulator.volume;
++      Module.AL = { currentCtx: { audioCtx: RWA.context, sources: [{ gain: RWA.gain }] } };
+       RWA.currentTimeDiff = performance.now() / 1000 - RWA.context.currentTime;
+       RWA.nonblock = false;
+       RWA.endTime = 0;
+@@ -64,7 +71,7 @@
+       buffer.getChannelData(1).set(HEAPF32.subarray(right >> 2, (right >> 2) + num_frames));
+       var bufferSource = RWA.context.createBufferSource();
+       bufferSource.buffer = buffer;
+-      bufferSource.connect(RWA.context.destination);
++      bufferSource.connect(RWA.gain);
+ 
+       var currentTime = RWebAudioGetCurrentTime();
+       /* when empty, start rounded up to nearest 1 ms, add MIN_START_OFFSET_SEC */
+@@ -91,6 +98,7 @@
+    RWebAudioFree: function() {
+       RWA.context.removeEventListener("statechange", RWebAudioStateChangeCB);
+       RWA.context.close();
++      if (Module.AL && Module.AL.currentCtx.audioCtx === RWA.context) delete Module.AL;
+       RWA.contextRunning = false;
+    },
+ 

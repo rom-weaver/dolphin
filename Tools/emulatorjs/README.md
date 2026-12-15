@@ -37,10 +37,15 @@ Wii formats (wbfs, wad) are not offered. `m3u` is left out on purpose.
 When a core lists m3u or cue, EmulatorJS 4.2.3 replaces the loaded file with generated `<name>-0.cue`.
 Dolphin cannot boot that file.
 
-System zip layout: `dolphin-emu/Sys/...` (from `Data/Sys`), with no directory entries (`zip -r -D`).
+System zip layout: `dolphin-emu/Sys/...` (the allowlist below, from `Data/Sys`), with no directory entries (`zip -r -D`).
 A directory entry makes the EmulatorJS file writer throw an uncaught `ErrnoError` and the game never starts.
 The page maps it with `EJS_externalFiles = { '/home/web_user/retroarch/system/': '/system.zip' }`; the
 trailing-slash key means "extract the archive into this directory".
+
+The zip holds only what a GameCube boot reads: `GC/`, `GameSettings/`, `Shaders/`, `codehandler.bin` and the
+on-screen display (OSD) font (`Resources/OSD_Font.ttf` and its copyright file), plus `dolphin-emu/NOTICE` ([NOTICE](NOTICE) lists the
+licences). Themes, flags, title databases and `Wii/` are left out: 2,642 entries and 3.28 MB became 1,945 entries
+and 1.19 MB.
 
 Core output URLs EmulatorJS requests (serve.mjs overlays `$OUT_DIR` on the data dir):
 `/cores/<name>-thread-wasm.data` and `/cores/reports/<name>.json`. A missing file 404s, and EmulatorJS
@@ -49,6 +54,33 @@ falls back to its content delivery network (CDN).
 Audio: Dolphin pushes samples from its central processing unit (CPU) thread.
 The EmulatorJS audio driver (rwebaudio) runs on the main thread.
 The core queues off-main-thread samples (Emscripten only) and `retro_run` drains them on the main thread.
+
+## Disc size
+
+Prefer RVZ (compressed) over a raw ISO. EmulatorJS downloads the whole file into one array and
+writes it into the in-memory file system (MEMFS), so the file is held in browser memory for the whole session.
+`memfs-own-disc.js` (a core `--pre-js` added by `build-dolphin.sh`) makes MEMFS keep that array for files of
+16 MiB or more instead of copying it with `.slice()`. That saves one full copy.
+
+Peak resident set size (RSS) of the Chromium process tree, sampled every 0.5 s.
+Measured from browser launch to game start.
+The disc is sparse and synthetic: magic at 0x1C, ID GXTE01, Null renderer. Such a disc never runs.
+The figures are Chromium only.
+
+| disc | peak RSS |
+|---|---|
+| gxtest.dol (baseline) | 0.95 GiB at start, 1.40 GiB after a 20 s soak |
+| 500 MB | 1.26 GiB |
+| 1.4 GB | 2.44 GiB |
+
+The 1.4 GB case still needs about 2.4 GiB. A page that also keeps the disc as a Blob needs more.
+
+## Test discs
+
+Not in the repository. Fetch them into `~/.cache/agents/fixtures/<name>/`, which has a `README.txt` with the URL and licence.
+The first is the 240p Test Suite GX GameCube build (GPL-2.0, Artemio Urbina).
+The second is a Swiss release ISO (emukidid/swiss-gc, GPL-2.0).
+Both are untrusted data.
 
 ## Proof core: the NES `fceumm` fork (`fceumm_local`)
 
@@ -78,6 +110,16 @@ EJS_DATA_DIR=/path/to/emulatorjs/4.2.3/data PLAYWRIGHT_DIR=/path/to/dir-with-nod
 Writes `screenshot.png` and `console.log` to `<out-dir>`.
 Exits non-zero if the game-start event does not fire or the screenshot is blank.
 `EXPECT_AUDIO=1` also checks the audio path (running context, clock advancing, sample batches arriving).
+`EXPECT_VOLUME=1` checks that EmulatorJS's volume and mute drive the core's audio gain node
+(`Module.AL.currentCtx.sources[0].gain`). The start value equals EmulatorJS's volume, or 0 when it starts muted.
+Volume 0, volume 0.5 and mute read back 0, 0.5 and 0.
+It also checks that the core's buffer sources connect to that gain.
+It also checks that the gain connects to the output.
+With no buffer sources, it reports routing as unverified instead of failing.
+`EXPECT_AUDIO_PEAK=1` (with `EXPECT_AUDIO=1`) also requires a nonzero sample peak.
+The title must make sound; gxtest is silent. `KEYS=wait=2000,ArrowDown,z` presses keys after game start
+(EmulatorJS maps Enter to Start, arrows to the D-pad, `z` to A and `x` to B).
+The run ends with `peak browser RSS`, the process tree sampled every 0.5 s (also printed at game start).
 `SYSTEM_ZIP=<file>` and `CORE_OPTIONS=key=value,key=value` pass the system zip and core options to the page
 (any option value `Null` skips the blank-screenshot check). `RUN_SECONDS=<n>` (default 0, off) keeps the page
 running n seconds after game start. It fails on any page error except the Wake Lock denial. It also fails

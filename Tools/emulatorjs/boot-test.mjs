@@ -18,9 +18,18 @@
 //        blocks and rejected none, read from the core's gcw_jit_stat counters (shared memory, so any thread)
 //      FAIL_ON_GL_ERRORS=1 fails when any console message contains "WebGL:", "WebGL warning:",
 //        "WebGL error:", "GL_INVALID" or "INVALID_"
+//      EXPECT_AUDIO_PEAK=1 (with EXPECT_AUDIO=1) also requires a nonzero sample peak, which needs a title
+//        that makes sound. gxtest is silent.
+//      KEYS=<list> presses keys after game start, before the checks. Comma separated Playwright key names,
+//        or wait=<ms>. EmulatorJS maps keys to a RetroPad: Enter Start, arrows D-pad, z A, x B.
+//        Example: KEYS=wait=2000,ArrowDown,z
+//      EXPECT_VOLUME=1 fails unless EmulatorJS's volume and mute control the core's gain node
+//        (Module.AL.currentCtx.sources[0].gain). It checks the start value, volume 0, volume 0.5, and mute.
+//        Routing is checked only if the core connects buffer sources: then it also fails unless their
+//        audio reaches the output through that gain. With no buffer sources, routing is reported as unverified.
 //      BROWSER=chromium|firefox (default chromium). Firefox needs a display and software GL:
 //        LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a ... ; FIREFOX_EXECUTABLE=<path to firefox> (required)
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -92,12 +101,27 @@ if (!['0', '1'].includes(failOnGlErrorsValue)) {
   process.exit(2);
 }
 const failOnGlErrors = failOnGlErrorsValue === '1';
+const expectAudioPeakValue = process.env.EXPECT_AUDIO_PEAK ?? '0';
+if (!['0', '1'].includes(expectAudioPeakValue)) {
+  console.error(`usage error: EXPECT_AUDIO_PEAK must be 0 or 1, got "${expectAudioPeakValue}"`);
+  process.exit(2);
+}
+const expectAudioPeak = expectAudioPeakValue === '1';
+const keySequence = (process.env.KEYS ?? '').split(',').filter(Boolean);
+const KEY_HOLD_MS = 150;
+const KEY_GAP_MS = 700;
 const expectJitValue = process.env.EXPECT_JIT ?? '0';
 if (!['0', '1'].includes(expectJitValue)) {
   console.error(`usage error: EXPECT_JIT must be 0 or 1, got "${expectJitValue}"`);
   process.exit(2);
 }
 const expectJit = expectJitValue === '1';
+const expectVolumeValue = process.env.EXPECT_VOLUME ?? '0';
+if (!['0', '1'].includes(expectVolumeValue)) {
+  console.error(`usage error: EXPECT_VOLUME must be 0 or 1, got "${expectVolumeValue}"`);
+  process.exit(2);
+}
+const expectVolume = expectVolumeValue === '1';
 const JIT_WINDOW_MS = 30000;
 const GL_ERROR_PATTERN = /WebGL( warning| error)?:|GL_INVALID|INVALID_/;
 const browserName = process.env.BROWSER ?? 'chromium';
@@ -114,9 +138,20 @@ if (browserName === 'firefox' && (!firefoxExecutable || !existsSync(firefoxExecu
 const nullVideo = coreOptions.some(([, value]) => value === 'Null');
 const IGNORED_PAGE_ERRORS = [/Wake Lock/i];
 
-// Records every AudioContext and the sample buffers the core creates on it.
-const AUDIO_PROBE = () => {
-  const probe = { contexts: [], batches: 0, frames: 0, peak: 0 };
+// Records each AudioContext and the sample buffers the core creates on it.
+// Samples are kept only when recordSamples is set, since nothing else drains them.
+// It also records where buffer sources connect and which gain nodes reach the output.
+const AUDIO_PROBE = (recordSamples) => {
+  const probe = {
+    contexts: [],
+    batches: 0,
+    frames: 0,
+    peak: 0,
+    sources: 0,
+    sourcesToDestination: 0,
+    lastSourceTarget: null,
+    gainsToDestination: new WeakSet(),
+  };
   window.audioProbe = probe;
   const OriginalContext = window.AudioContext;
   window.AudioContext = class extends OriginalContext {
@@ -128,6 +163,7 @@ const AUDIO_PROBE = () => {
       const buffer = super.createBuffer(channels, frames, rate);
       probe.batches += 1;
       probe.frames += frames;
+      if (!recordSamples) return buffer;
       const getChannelData = buffer.getChannelData.bind(buffer);
       buffer.getChannelData = (channel) => {
         const data = getChannelData(channel);
@@ -136,6 +172,26 @@ const AUDIO_PROBE = () => {
         return data;
       };
       return buffer;
+    }
+    createBufferSource() {
+      const source = super.createBufferSource();
+      const connect = source.connect.bind(source);
+      source.connect = (target, ...rest) => {
+        probe.sources += 1;
+        if (target === this.destination) probe.sourcesToDestination += 1;
+        probe.lastSourceTarget = target;
+        return connect(target, ...rest);
+      };
+      return source;
+    }
+    createGain() {
+      const gain = super.createGain();
+      const connect = gain.connect.bind(gain);
+      gain.connect = (target, ...rest) => {
+        if (target === this.destination) probe.gainsToDestination.add(gain);
+        return connect(target, ...rest);
+      };
+      return gain;
     }
   };
 };
@@ -178,6 +234,19 @@ function startServer(romDir) {
     });
   });
   return { child, ready };
+}
+
+// Sums the resident set size (RSS) of the browser process tree, in KiB.
+// Leaves out the static server and its children.
+function browserRssKb(serverPid) {
+  const rows = execFileSync('ps', ['-eo', 'pid=,ppid=,rss='], { encoding: 'utf8' })
+    .trim().split('\n').map((line) => line.trim().split(/\s+/).map(Number));
+  const children = new Map();
+  for (const [pid, ppid, rss] of rows) children.set(ppid, [...(children.get(ppid) ?? []), [pid, rss]]);
+  const sum = (parent) => (children.get(parent) ?? [])
+    .filter(([pid]) => pid !== serverPid)
+    .reduce((total, [pid, rss]) => total + rss + sum(pid), 0);
+  return sum(process.pid);
 }
 
 // Counts distinct colors in a PNG by decoding it in a scratch page.
@@ -244,7 +313,7 @@ async function blockMeanDifference(browser, pngA, pngB) {
 }
 
 // Passes when the context runs, its clock advances, and sample batches keep arriving.
-// `peak` is logged for diagnosis only and is not asserted.
+// `peak` is asserted only with EXPECT_AUDIO_PEAK=1.
 async function checkAudio(page) {
   const before = await page.evaluate(readAudioProbe);
   await page.waitForTimeout(AUDIO_WINDOW_MS);
@@ -257,7 +326,68 @@ async function checkAudio(page) {
     after.batches > before.batches &&
     after.frames > before.frames;
   if (!isLive) console.error('audio path is not live');
-  return isLive;
+  if (expectAudioPeak && !(after.peak > 0)) console.error('audio peak is zero: the samples are silent');
+  return isLive && (!expectAudioPeak || after.peak > 0);
+}
+
+// EmulatorJS drives volume only through Module.AL.currentCtx, which the audio patch fills in.
+// Each step is read back from the gain node of the same Module object EmulatorJS holds.
+async function checkVolume(page) {
+  const report = await page.evaluate(() => {
+    const emulator = window.EJS_emulator;
+    const gain = () => emulator.Module.AL?.currentCtx?.sources?.[0]?.gain?.gain.value;
+    const start = { name: 'start', expected: emulator.muted ? 0 : emulator.volume, actual: gain() };
+    const result = [start];
+    const step = (name, expected, action) => {
+      action();
+      result.push({ name, expected, actual: gain() });
+    };
+    step('volume 0', 0, () => emulator.setVolume(0));
+    step('volume 0.5', 0.5, () => {
+      emulator.volume = 0.5;
+      emulator.setVolume(0.5);
+    });
+    // The same two statements as EmulatorJS's mute button handler.
+    step('mute', 0, () => {
+      emulator.muted = true;
+      emulator.setVolume(0);
+    });
+    emulator.muted = false;
+    emulator.setVolume(start.expected);
+    // A gain that changes proves nothing unless the core's samples pass through it.
+    const probe = window.audioProbe;
+    const exposedGain = emulator.Module.AL?.currentCtx?.sources?.[0]?.gain;
+    const routing = {
+      sources: probe.sources,
+      toDestination: probe.sourcesToDestination,
+      lastIsGain: probe.lastSourceTarget === exposedGain,
+      gainToOutput: probe.gainsToDestination.has(exposedGain),
+    };
+    return { steps: result, routing };
+  });
+  console.log(`volume: ${JSON.stringify(report.steps)}`);
+  const failed = report.steps.filter((step) => step.actual !== step.expected);
+  for (const step of failed) console.error(`volume step "${step.name}": gain ${step.actual}, expected ${step.expected}`);
+  const { routing } = report;
+  console.log(`volume routing: ${JSON.stringify(routing)}`);
+  if (routing.sources === 0) {
+    console.warn('volume routing unverified: the core connected no audio buffer sources (audio context not running?)');
+    return failed.length === 0;
+  }
+  const routed = routing.toDestination === 0 && routing.lastIsGain && routing.gainToOutput;
+  if (!routed) console.error('volume routing: audio does not pass from the core through the gain node EmulatorJS controls to the output');
+  return failed.length === 0 && routed;
+}
+
+async function pressKeys(page) {
+  for (const key of keySequence) {
+    const wait = /^wait=(\d+)$/.exec(key);
+    if (wait) await page.waitForTimeout(Number(wait[1]));
+    else {
+      await page.keyboard.press(key, { delay: KEY_HOLD_MS });
+      await page.waitForTimeout(KEY_GAP_MS);
+    }
+  }
 }
 
 // Reads the WasmJit counters (instances, modules installed, blocks translated, modules rejected).
@@ -323,6 +453,7 @@ async function runSoak(page, pageErrors) {
 
 // A frozen page never answers page.evaluate, so checks fail at a deadline instead of hanging.
 const CHECK_DEADLINE_MS = 30000;
+const RSS_SAMPLE_MS = 500;
 function withDeadline(promise, ms, label) {
   let timer;
   const deadline = new Promise((_, reject) => {
@@ -352,6 +483,12 @@ function launchBrowser() {
     args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--autoplay-policy=no-user-gesture-required'],
   });
 }
+let peakRssKb = 0;
+const rssSampler = setInterval(() => {
+  try {
+    peakRssKb = Math.max(peakRssKb, browserRssKb(server.child.pid));
+  } catch {}
+}, RSS_SAMPLE_MS);
 const consoleLines = [];
 const pageErrors = [];
 let browser;
@@ -360,7 +497,7 @@ try {
   const baseUrl = await server.ready;
   browser = await launchBrowser();
   const page = await browser.newPage({ viewport: { width: 1024, height: 768 } });
-  if (expectAudio) await page.addInitScript(AUDIO_PROBE);
+  if (expectAudio || expectVolume) await page.addInitScript(AUDIO_PROBE, expectAudio);
   page.on('console', (message) => consoleLines.push(`[${message.type()}] ${message.text()}`));
   page.on('pageerror', (error) => {
     consoleLines.push(`[pageerror] ${error.stack || error.message}`);
@@ -371,8 +508,12 @@ try {
   const romUrl = `/roms/${encodeURIComponent(basename(romFile))}`;
   const optionParams = coreOptions.map(([key, value]) => `&opt.${encodeURIComponent(key)}=${encodeURIComponent(value)}`).join('');
   await page.goto(`${baseUrl}/?core=${encodeURIComponent(core)}&rom=${encodeURIComponent(romUrl)}${optionParams}`);
-  await page.waitForFunction(() => window.crossOriginIsolated === true, null, { timeout: 5000 });
+  // The value is fixed when the document is created, so one read after load is enough.
+  if (!(await page.evaluate(() => window.crossOriginIsolated))) {
+    throw new Error('page is not cross-origin isolated (check the Cross-Origin-Opener-Policy and Cross-Origin-Embedder-Policy headers)');
+  }
   await page.waitForFunction(() => window.ejsGameStarted === true, null, { timeout: BOOT_TIMEOUT_MS });
+  console.log(`peak browser RSS until game start ${(peakRssKb / 1024).toFixed(0)} MiB`);
   await page.waitForTimeout(SETTLE_MS);
 
   const screenshot = await page.locator('#game canvas').first().screenshot({ path: join(outDir, 'screenshot.png') });
@@ -385,7 +526,10 @@ try {
   console.log(`canvas buffer ${canvasSize}`);
   exitCode = distinctColors >= MIN_DISTINCT_COLORS || nullVideo ? 0 : 1;
   if (exitCode) console.error('screenshot looks blank');
+  await pressKeys(page);
+  if (keySequence.length) await page.screenshot({ path: join(outDir, 'after-keys.png') });
   if (expectAudio && !(await withDeadline(checkAudio(page), CHECK_DEADLINE_MS, 'audio check'))) exitCode = 1;
+  if (expectVolume && !(await withDeadline(checkVolume(page), CHECK_DEADLINE_MS, 'volume check'))) exitCode = 1;
   if (expectJit && !(await withDeadline(checkJit(page), JIT_WINDOW_MS + CHECK_DEADLINE_MS, 'JIT check'))) exitCode = 1;
   if (referencePng) {
     const difference = await blockMeanDifference(browser, screenshot, await readFile(referencePng));
@@ -409,6 +553,8 @@ try {
     console.error(`${glErrors.length} GL error messages in the console, first:\n${glErrors.slice(0, 5).join('\n')}`);
     exitCode = 1;
   }
+  clearInterval(rssSampler);
+  console.log(`peak browser RSS ${(peakRssKb / 1024).toFixed(0)} MiB (process tree, sampled every ${RSS_SAMPLE_MS} ms)`);
   await browser?.close();
   server.child.removeAllListeners('exit');
   server.child.kill();
