@@ -169,15 +169,18 @@ Audio driver and its limits: see [AUDIO.md](AUDIO.md).
 
 ## Boot failures
 
-A disc that cannot boot (corrupt or zeroed apploader) ends the core with a RetroArch SHUTDOWN. RetroArch drops its own
-notification on SHUTDOWN, so the web build shows the message through EmulatorJS (`EJS_emulator.displayMessage`, 60 s) and
-signals the page with `window.EJS_dolphinBootFailure` (the message text) and a `console.error` line
-`DOLPHIN_BOOT_FAILED: <message>`. A boot that ends inside the core reports as soon as the emu thread has ended
+A disc that cannot boot (corrupt or zeroed apploader) ends the core with a RetroArch SHUTDOWN.
+RetroArch drops its own notice on SHUTDOWN. The web build shows the message through EmulatorJS
+(`EJS_emulator.displayMessage`) for 60 s. It also sets `window.EJS_dolphinBootFailure` to the message text
+and logs a `console.error` line `DOLPHIN_BOOT_FAILED: <message>`.
+
+A boot that ends inside the core reports as soon as the emu thread has ended
 ("Dolphin could not start this game..."). On web only, a thread still running guest code gets a 30 s deadline
 ("Dolphin did not finish starting this game within 30 seconds."); that thread is detached, not stopped.
-Native builds have no deadline. `boot-test.mjs` still reports "game started" for such a disc, so check the flag or the screenshot.
+Native builds have no deadline. `boot-test.mjs` still reports "game started" for such a disc; check the flag or screenshot.
 
-RetroArch keeps a core option value only if it is in the option list the core declared; any other value in
-`EJS_defaultOptions` is dropped and the default is used. A release web build hides the Software and Null renderers,
-async audio and fastmem from that list, so the harness (`CORE_OPTIONS`) cannot select them there.
-Software and Null are listed in `_DEBUG`/`DEBUGFAST` builds; async audio and fastmem are never listed on web.
+RetroArch keeps a core option value only if the core lists it. Any other value in `EJS_defaultOptions` is dropped,
+and the default is used. A release web build leaves Software, Null, async audio and fastmem out of that list.
+So `CORE_OPTIONS` cannot select them on web.
+
+Software and Null are listed in `_DEBUG`/`DEBUGFAST` builds. Async audio and fastmem are never listed on web.

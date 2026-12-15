@@ -56,9 +56,8 @@ void PresetTimeBaseTicks(Core::System& system, const Core::CPUThreadGuard& guard
   PowerPC::MMU::HostWrite<u64>(guard, time_base_ticks, 0x800030D8);
 }
 
-// The apploader loads at 0x81200000 and must end inside the 24 MiB of GameCube RAM, and its
-// entry point must lie in that image. A corrupted disc gives random values here, and running
-// them executes garbage forever. An entry of 0 is left to the check on the functions it returns.
+// The apploader must end inside the 24 MiB of GameCube RAM. Its entry must lie in the apploader
+// image, or be 0 and checked later.
 bool IsApploaderHeaderValid(bool is_wii, u32 entry, u32 size, u32 trailer)
 {
   constexpr u32 APPLOADER_BASE = 0x81200000;
@@ -196,8 +195,7 @@ bool CBoot::RunApploader(Core::System& system, const Core::CPUThreadGuard& guard
   const u32 iAppLoaderClose = mmu.Read<u32>(iAppLoaderFuncAddr + 8);
   if (iAppLoaderInit == 0 || iAppLoaderMain == 0 || iAppLoaderClose == 0)
   {
-    // A zeroed or unreadable apploader never fills these in, and the copy loop below would
-    // then never end.
+    // A zeroed or unreadable apploader never fills these in, so the copy loop never ends.
     ERROR_LOG_FMT(BOOT, "Invalid apploader: entry {:08x} returned no functions.", *entry);
     branch_watch.SetRecordingActive(guard, resume_branch_watch);
     return false;

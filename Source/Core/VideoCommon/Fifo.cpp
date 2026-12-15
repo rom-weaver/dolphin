@@ -139,7 +139,7 @@ void FifoManager::ExitGpuLoop()
   // This should break the wait loop in CPU thread
   fifo.bFF_GPReadEnable.store(0, std::memory_order_relaxed);
 #ifdef __LIBRETRO__
-  // A boot that failed leaves the loop prepared but never run; waiting for it would block forever.
+  // A failed boot leaves the loop prepared but never run, so waiting blocks forever.
   if (m_gpu_loop_ran.load())
 #endif
     FlushGpu();

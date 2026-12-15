@@ -879,7 +879,7 @@ static struct retro_core_option_v2_definition option_defs[] = {
     {
       { "Hardware", "Hardware" },
   // Not in the browser list: Software runs on the main thread and starves the page. RetroArch drops
-  // a value that is not listed, so a release web build cannot select it.
+  // any value not listed, so a release web build cannot select Software.
   #if defined(_DEBUG) || defined(DEBUGFAST)
       { "Software", "Software Renderer" },
       { "Null",     "Null Renderer" },

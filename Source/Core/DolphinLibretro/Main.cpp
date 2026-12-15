@@ -167,8 +167,8 @@ void retro_init(void)
     &Libretro::msg_interface_version);
 }
 
-// A boot that fails leaves the emu thread gone and Core Uninitialized. Waits on that thread must
-// end then, or after a timeout, or the frontend's main thread (the browser tab) never returns.
+// A failed boot leaves the emu thread gone and the core Uninitialized, so waits must end then.
+// Web waits also time out so the tab returns; native builds have no deadline.
 static bool s_boot_failed = false;
 
 void retro_deinit(void)
@@ -268,8 +268,8 @@ static constexpr const char* BOOT_ENDED_MESSAGE =
     "Dolphin could not start this game; the log has details.";
 #endif
 
-// On web the frontend queue is cleared by SHUTDOWN, so the message goes to EmulatorJS's own
-// display. EJS_dolphinBootFailure and the "DOLPHIN_BOOT_FAILED" console line tell the page.
+// On web, SHUTDOWN clears the frontend queue, so the message goes to EmulatorJS's own display.
+// EJS_dolphinBootFailure and the "DOLPHIN_BOOT_FAILED" console line tell the page.
 static void ShowBootFailureOnPage([[maybe_unused]] const char* reason)
 {
 #ifdef __EMSCRIPTEN__
@@ -297,8 +297,8 @@ static void FailBoot(const char* reason)
   Libretro::environ_cb(RETRO_ENVIRONMENT_SHUTDOWN, nullptr);
 }
 
-// Waits for the emu thread. A boot that ended is reported and returns false. On web a wait that
-// never ends freezes the tab, so it also gets a deadline; native builds wait as long as it takes.
+// Waits for the emu thread and returns false if the boot ends first. Only on web, a stuck wait
+// times out after 30 seconds, since it would freeze the tab.
 static bool WaitOrFailBoot(Core::System& system, const std::function<bool()>& done)
 {
 #ifdef __EMSCRIPTEN__

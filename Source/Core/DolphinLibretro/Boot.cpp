@@ -218,7 +218,7 @@ static void BringUpContextlessBackend()
 }
 #endif
 
-// EmulatorJS extracts the Sys zip into its own system dir, which the frontend may not report.
+// EmulatorJS extracts the Sys zip into its own folder, which the frontend may not report.
 static std::string WebSysDirOr(std::string sys_dir)
 {
 #ifdef __EMSCRIPTEN__
