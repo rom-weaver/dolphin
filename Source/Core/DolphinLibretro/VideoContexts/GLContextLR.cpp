@@ -347,8 +347,16 @@ bool GLContextLR::Initialize(const WindowSystemInfo& wsi, bool stereo, bool core
 
 void GLContextLR::Swap()
 {
+#ifdef __EMSCRIPTEN__
+  // Dolphin leaves GL_SCISSOR_TEST on with the EFB-sized box set. RetroArch does not reset it, so
+  // its scaled draw to the canvas would be clipped to that box and show a zoomed corner.
+  glDisable(GL_SCISSOR_TEST);
+#endif
   Libretro::Video::video_cb(VideoCommon::g_is_duplicate_frame ? nullptr : RETRO_HW_FRAME_BUFFER_VALID,
         m_backbuffer_width, m_backbuffer_height, 0);
+#ifdef __EMSCRIPTEN__
+  glEnable(GL_SCISSOR_TEST);
+#endif
 }
 
 std::unique_ptr<GLContext> GLContextLR::CreateSharedContext()

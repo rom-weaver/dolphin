@@ -1,6 +1,7 @@
 #pragma once
 
 #include <libretro.h>
+#include <vector>
 #include "DolphinLibretro/Common/Globals.h"
 #include "DolphinLibretro/Common/Options.h"
 #include "VideoBackends/Null/NullGfx.h"
@@ -56,14 +57,30 @@ public:
                  const MathUtil::Rectangle<int>& source_rc) override
   {
     SW::SWGfx::ShowImage(source_texture, source_rc);
+    const u8* pixels = static_cast<const SW::SWTexture*>(source_texture)->GetData(0, 0);
+#ifdef __EMSCRIPTEN__
+    // The software texture holds RGBA bytes but libretro XRGB8888 is BGRA in memory.
+    m_bgra_frame.resize(static_cast<size_t>(source_texture->GetWidth()) * source_texture->GetHeight());
+    for (size_t i = 0; i < m_bgra_frame.size(); i++)
+    {
+      const u32 rgba = reinterpret_cast<const u32*>(pixels)[i];
+      m_bgra_frame[i] = (rgba & 0xFF00FF00) | ((rgba & 0xFF) << 16) | ((rgba >> 16) & 0xFF);
+    }
+    pixels = reinterpret_cast<const u8*>(m_bgra_frame.data());
+#endif
     video_cb(
-      static_cast<const SW::SWTexture*>(source_texture)->GetData(0, 0),
+      pixels,
       source_rc.GetWidth(),
       source_rc.GetHeight(),
       source_texture->GetWidth() * 4
     );
     UpdateActiveConfig();
   }
+
+private:
+#ifdef __EMSCRIPTEN__
+  std::vector<u32> m_bgra_frame;
+#endif
 };
 
 class NullGfx : public Null::NullGfx

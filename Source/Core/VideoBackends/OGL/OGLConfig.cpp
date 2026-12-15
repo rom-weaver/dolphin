@@ -553,6 +553,14 @@ bool PopulateConfig(GLContext* m_main_gl_context)
     glEnable(GL_PROGRAM_POINT_SIZE);
   }
 
+#ifdef __EMSCRIPTEN__
+  // WebGL has no base-vertex draw entry points; use the zero-based index upload path.
+  // Derived from wasm-dolphin patches/dolphin-wasm/0003-disable-webgl-base-vertex.patch.
+  g_ogl_config.bSupportsGLBaseVertex = false;
+  // WebGL2 raises INVALID_OPERATION for glDepthRange(near > far), so use the non-reversed path.
+  g_backend_info.bSupportsReversedDepthRange = false;
+#endif
+
   // Supported by all GS-supporting ES and 4.3+
   g_backend_info.bSupportsGLLayerInFS =
       g_backend_info.bSupportsGeometryShaders && g_ogl_config.eSupportedGLSLVersion >= Glsl430;

@@ -30,6 +30,8 @@ private:
 
   bool Initialize(const WindowSystemInfo& wsi);
 
+  // False on web, where the Software renderer has no GL context and frames go out through video_cb.
+  bool m_has_gl = true;
   u32 m_image_program = 0;
   u32 m_image_texture = 0;
   u32 m_image_vao = 0;

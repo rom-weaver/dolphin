@@ -38,6 +38,15 @@ bool SWOGLWindow::Initialize(const WindowSystemInfo& wsi)
   if (!m_gl_context)
     return false;
 
+#ifdef __EMSCRIPTEN__
+  // The browser Software renderer runs without a GL context, so there is nothing to load or draw.
+  if (wsi.type == WindowSystemType::Libretro)
+  {
+    m_has_gl = false;
+    return true;
+  }
+#endif
+
   // Init extension support.
   if (!GLExtensions::Init(m_gl_context.get()))
   {
@@ -87,6 +96,9 @@ bool SWOGLWindow::Initialize(const WindowSystemInfo& wsi)
 void SWOGLWindow::ShowImage(const AbstractTexture* image,
                             const MathUtil::Rectangle<int>& xfb_region)
 {
+  if (!m_has_gl)
+    return;
+
   const SW::SWTexture* sw_image = static_cast<const SW::SWTexture*>(image);
   m_gl_context->Update();  // just updates the render window position and the backbuffer size
 

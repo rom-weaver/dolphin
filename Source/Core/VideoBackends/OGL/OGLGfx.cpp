@@ -387,7 +387,8 @@ void OGLGfx::ClearRegion(const MathUtil::Rectangle<int>& target_rc, bool colorEn
   if (zEnable)
   {
     glDepthMask(zEnable ? GL_TRUE : GL_FALSE);
-    glClearDepthf(float(z & 0xFFFFFF) / 16777216.0f);
+    const float clear_depth = float(z & 0xFFFFFF) / 16777216.0f;
+    glClearDepthf(g_backend_info.bSupportsReversedDepthRange ? clear_depth : 1.0f - clear_depth);
     clear_mask |= GL_DEPTH_BUFFER_BIT;
   }
 
@@ -531,12 +532,17 @@ void OGLGfx::ApplyDepthState(const DepthState state)
 
   const GLenum glCmpFuncs[8] = {GL_NEVER,   GL_LESS,     GL_EQUAL,  GL_LEQUAL,
                                 GL_GREATER, GL_NOTEQUAL, GL_GEQUAL, GL_ALWAYS};
+  // Without reversed depth ranges the shaders emit inverted depth, so less/greater swap.
+  const GLenum glInvertedCmpFuncs[8] = {GL_NEVER,   GL_GREATER,  GL_EQUAL,  GL_GEQUAL,
+                                        GL_LESS, GL_NOTEQUAL, GL_LEQUAL, GL_ALWAYS};
+  const GLenum* cmp_funcs =
+      g_backend_info.bSupportsReversedDepthRange ? glCmpFuncs : glInvertedCmpFuncs;
 
   if (state.test_enable)
   {
     glEnable(GL_DEPTH_TEST);
     glDepthMask(state.update_enable ? GL_TRUE : GL_FALSE);
-    glDepthFunc(glCmpFuncs[u32(state.func.Value())]);
+    glDepthFunc(cmp_funcs[u32(state.func.Value())]);
   }
   else
   {

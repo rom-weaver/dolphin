@@ -315,7 +315,12 @@ public:
 
   ~BufferSubData() override { delete[] m_pointer; }
   std::pair<u8*, u32> Map(u32 size) override { return std::make_pair(m_pointer, 0); }
-  void Unmap(u32 used_size) override { glBufferSubData(m_buffertype, 0, used_size, m_pointer); }
+  void Unmap(u32 used_size) override
+  {
+    // Other code rebinds the target between frames (and a frontend may too), so bind before upload.
+    glBindBuffer(m_buffertype, m_buffer);
+    glBufferSubData(m_buffertype, 0, used_size, m_pointer);
+  }
   u8* m_pointer;
 };
 
@@ -337,6 +342,7 @@ public:
   std::pair<u8*, u32> Map(u32 size) override { return std::make_pair(m_pointer, 0); }
   void Unmap(u32 used_size) override
   {
+    glBindBuffer(m_buffertype, m_buffer);
     glBufferData(m_buffertype, used_size, m_pointer, GL_STREAM_DRAW);
   }
 
