@@ -136,9 +136,10 @@ if (browserName === 'firefox' && (!firefoxExecutable || !existsSync(firefoxExecu
 const nullVideo = coreOptions.some(([, value]) => value === 'Null');
 const IGNORED_PAGE_ERRORS = [/Wake Lock/i];
 
-// Records every AudioContext and the sample buffers the core creates on it.
+// Records every AudioContext, the sample buffers the core creates on it, and where its buffer
+// sources connect.
 const AUDIO_PROBE = () => {
-  const probe = { contexts: [], batches: 0, frames: 0, peak: 0 };
+  const probe = { contexts: [], batches: 0, frames: 0, peak: 0, sources: 0, sourcesToDestination: 0, lastSourceTarget: null };
   window.audioProbe = probe;
   const OriginalContext = window.AudioContext;
   window.AudioContext = class extends OriginalContext {
@@ -158,6 +159,17 @@ const AUDIO_PROBE = () => {
         return data;
       };
       return buffer;
+    }
+    createBufferSource() {
+      const source = super.createBufferSource();
+      const connect = source.connect.bind(source);
+      source.connect = (target, ...rest) => {
+        probe.sources += 1;
+        if (target === this.destination) probe.sourcesToDestination += 1;
+        probe.lastSourceTarget = target;
+        return connect(target, ...rest);
+      };
+      return source;
     }
   };
 };
@@ -298,7 +310,7 @@ async function checkAudio(page) {
 // EmulatorJS drives volume only through Module.AL.currentCtx, which the audio patch fills in.
 // Each step is read back from the gain node of the same Module object EmulatorJS holds.
 async function checkVolume(page) {
-  const steps = await page.evaluate(() => {
+  const report = await page.evaluate(() => {
     const emulator = window.EJS_emulator;
     const gain = () => emulator.Module.AL?.currentCtx?.sources?.[0]?.gain?.gain.value;
     const start = { name: 'start', expected: emulator.muted ? 0 : emulator.volume, actual: gain() };
@@ -319,12 +331,24 @@ async function checkVolume(page) {
     });
     emulator.muted = false;
     emulator.setVolume(start.expected);
-    return result;
+    // A gain that changes proves nothing unless the core's samples pass through it.
+    const probe = window.audioProbe;
+    const exposedGain = emulator.Module.AL?.currentCtx?.sources?.[0]?.gain;
+    const routing = { sources: probe.sources, toDestination: probe.sourcesToDestination, lastIsGain: probe.lastSourceTarget === exposedGain };
+    return { steps: result, routing };
   });
-  console.log(`volume: ${JSON.stringify(steps)}`);
-  const failed = steps.filter((step) => step.actual !== step.expected);
+  console.log(`volume: ${JSON.stringify(report.steps)}`);
+  const failed = report.steps.filter((step) => step.actual !== step.expected);
   for (const step of failed) console.error(`volume step "${step.name}": gain ${step.actual}, expected ${step.expected}`);
-  return failed.length === 0;
+  const { routing } = report;
+  console.log(`volume routing: ${JSON.stringify(routing)}`);
+  if (routing.sources === 0) {
+    console.warn('volume routing unverified: the core queued no audio buffers (audio context not running?)');
+    return failed.length === 0;
+  }
+  const routed = routing.toDestination === 0 && routing.lastIsGain;
+  if (!routed) console.error('volume routing: audio buffers bypass the gain node EmulatorJS controls');
+  return failed.length === 0 && routed;
 }
 
 async function pressKeys(page) {
@@ -445,7 +469,7 @@ try {
   const baseUrl = await server.ready;
   browser = await launchBrowser();
   const page = await browser.newPage({ viewport: { width: 1024, height: 768 } });
-  if (expectAudio) await page.addInitScript(AUDIO_PROBE);
+  if (expectAudio || expectVolume) await page.addInitScript(AUDIO_PROBE);
   page.on('console', (message) => consoleLines.push(`[${message.type()}] ${message.text()}`));
   page.on('pageerror', (error) => {
     consoleLines.push(`[pageerror] ${error.stack || error.message}`);
