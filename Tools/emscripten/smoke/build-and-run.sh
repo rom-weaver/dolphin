@@ -23,7 +23,7 @@ LINK_LOG="$OUTDIR/link.log"
 emcc -O2 -pthread -I"$SRC/Externals/libretro-common/include" "$HERE/smoke.c" \
   "$BUILD/dolphin_libretro_emscripten.a" -o "$OUTDIR/smoke.js" \
   -sERROR_ON_UNDEFINED_SYMBOLS=1 -sPTHREAD_POOL_SIZE=32 -sALLOW_MEMORY_GROWTH=1 \
-  -sALLOW_TABLE_GROWTH=1 -sWASM_BIGINT=1 -sINITIAL_MEMORY=1GB -sMAXIMUM_MEMORY=4GB -sSTACK_SIZE=1MB -sNODERAWFS=1 -sENVIRONMENT=node \
+  -sALLOW_TABLE_GROWTH=1 -sINITIAL_MEMORY=1GB -sMAXIMUM_MEMORY=4GB -sSTACK_SIZE=1MB -sNODERAWFS=1 -sENVIRONMENT=node \
   -sASSERTIONS=${SMOKE_ASSERTIONS:-0} ${SMOKE_LDFLAGS:-} >"$LINK_LOG" 2>&1 \
   || { tail -n 60 "$LINK_LOG" >&2; echo "link failed" >&2; exit 1; }
 node "$OUTDIR/smoke.js" "$OUTDIR/system" "$OUTDIR/save" "$GAME" "$FRAMES" "${4:-}"

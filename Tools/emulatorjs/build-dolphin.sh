@@ -13,10 +13,10 @@ archive=$build_dir/dolphin_libretro_emscripten.a
 [ -f "$archive" ] || die "archive not found: $archive"
 
 # GameCube formats from Main.cpp valid_extensions (no wbfs/wad: v1 is GameCube only).
-# WasmJit adds translated blocks to the function table at run time (ALLOW_TABLE_GROWTH) and imports
-# 64-bit load/store helpers into them (WASM_BIGINT makes their i64 signatures match).
+# WasmJit adds translated blocks to the function table at run time, so the link needs
+# ALLOW_TABLE_GROWTH.
 CORE_EXTENSIONS=elf,dol,gcm,iso,tgc,ciso,gcz,rvz,wia \
-  EXTRA_EMCC_FLAGS="-sALLOW_TABLE_GROWTH=1 -sWASM_BIGINT=1" \
+  EXTRA_EMCC_FLAGS="-sALLOW_TABLE_GROWTH=1" \
   INITIAL_HEAP=${INITIAL_HEAP:-1073741824} \
   "$TOOLS_DIR/build-core.sh" "$archive" dolphin
 
