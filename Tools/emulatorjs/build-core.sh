@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Links a libretro core archive with the pinned EmulatorJS RetroArch and packages
-# it as <name>-thread-wasm.data for EmulatorJS 4.2.3.
+# Links a libretro core archive with the pinned RetroArch.
+# Packages it as <name>-thread-wasm.data for EmulatorJS 4.2.3.
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 
@@ -22,7 +22,9 @@ PTHREAD_POOL_SIZE=${PTHREAD_POOL_SIZE:-32}
 STACK_SIZE=${STACK_SIZE:-134217728}
 INITIAL_HEAP=${INITIAL_HEAP:-536870912}
 HAVE_CHD=${HAVE_CHD:-0}
-# HAVE_AL=1 makes the RetroArch Makefile force ASYNC=1 (asyncify), so it stays off; audio comes from rwebaudio (patches/retroarch-rwebaudio-emulatorjs.patch builds it under EMULATORJS). AUDIO=none disables audio.
+# HAVE_AL=1 makes the RetroArch Makefile force ASYNC=1 (asyncify), so keep it off.
+# Audio comes from rwebaudio, which the patch in patches/ builds under EMULATORJS.
+# AUDIO=none disables audio. See AUDIO.md.
 HAVE_AL=${HAVE_AL:-0}
 AUDIO=${AUDIO:-rwebaudio}
 case "$AUDIO" in

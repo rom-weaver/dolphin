@@ -1,7 +1,7 @@
 # EmulatorJS core packaging
 
 Packages a libretro core archive for EmulatorJS 4.2.3 and serves a test page.
-Requires `mise` (emsdk 3.1.74), `7z`, `git`, and `node`.
+Requires `mise` with the Emscripten SDK (`emsdk`) 3.1.74, `7z`, `git`, and `node`.
 
 Pinned RetroArch: `EmulatorJS/RetroArch` at `31ccb892522a7b0e914dc71731f0834c6495a218`
 (set in `env.sh`). Output goes to `OUT_DIR` (default `${XDG_CACHE_HOME:-$HOME/.cache}/dolphin-emulatorjs/out`); clones go to
@@ -20,7 +20,7 @@ Environment: `PTHREAD_POOL_SIZE` (32), `STACK_SIZE` (134217728), `INITIAL_HEAP` 
 `HAVE_CHD` (0), `HAVE_AL` (0), `AUDIO` (rwebaudio or none), `ASYNC` (0), `CORE_EXTENSIONS`
 (comma list), `CORE_SAVE_EXT` (srm).
 
-## Proof core (fceumm_local)
+## Proof core: the NES `fceumm` fork (`fceumm_local`)
 
 ```sh
 Tools/emulatorjs/build-fceumm.sh
@@ -40,17 +40,8 @@ EJS_DATA_DIR=/path/to/emulatorjs/4.2.3/data PLAYWRIGHT_DIR=/path/to/dir-with-nod
   Tools/emulatorjs/boot-test.mjs <name> <rom-file> <out-dir>
 ```
 
-Writes `screenshot.png` and `console.log` to `<out-dir>`; exits non-zero if the game-start
-event does not fire or the screenshot is blank.
+Writes `screenshot.png` and `console.log` to `<out-dir>`.
+Exits non-zero if the game-start event does not fire or the screenshot is blank.
+`EXPECT_AUDIO=1` also checks the audio path.
 
-## Audio
-
-Audio uses the rwebaudio driver (`AUDIO=rwebaudio`, default); `AUDIO=none` builds without audio.
-`patches/retroarch-rwebaudio-emulatorjs.patch` is applied to the RetroArch build tree by
-`build-core.sh`: it compiles `rwebaudio.c` under `EMULATORJS=1` and adds the missing
-`platform_emscripten_get_browser`. `EXPECT_AUDIO=1` makes `boot-test.mjs` check the audio path.
-
-Limits: EmulatorJS 4.2.3 drives the volume slider, mute, the click-to-resume prompt, and audio
-capture only through OpenAL (`Module.AL`), so with the rwebaudio default those controls do nothing.
-Upstream RetroArch's `Makefile.emulatorjs` warns that rwebaudio can freeze pages and is weak on
-Firefox and iOS.
+Audio driver and its limits: see [AUDIO.md](AUDIO.md).

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Boots a ROM with a locally built core in headless Chromium through EmulatorJS and
-// checks that the game-start event fires and the canvas is not blank.
+// Boots a ROM with a locally built core in headless Chromium through EmulatorJS.
+// Checks that the game-start event fires and the canvas is not blank.
 // usage: boot-test.mjs <core> <rom-file> <out-dir>
 // env: EXPECT_AUDIO=1 also requires a running AudioContext and a stream of sample batches,
 //      EJS_DATA_DIR (required), PLAYWRIGHT_DIR (dir containing node_modules/playwright), BOOT_TIMEOUT_MS

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Serves EmulatorJS 4.2.3 data with locally built cores overlaid, cross-origin isolated,
-// plus a test page: /?core=<name>&rom=<url>.
+// Serves EmulatorJS 4.2.3 data with locally built cores overlaid and cross-origin isolated.
+// Adds a test page at /?core=<name>&rom=<url>.
 import { createServer } from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';

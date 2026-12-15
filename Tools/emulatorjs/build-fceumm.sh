@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Builds EmulatorJS's fceumm fork with the pinned emsdk and packages it as fceumm_local.
+# Builds EmulatorJS's fork of the NES core fceumm with the pinned Emscripten SDK (emsdk).
+# Packages it as fceumm_local.
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 

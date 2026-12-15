@@ -11,7 +11,7 @@ EMSDK_VERSION=${EMSDK_VERSION:-3.1.74}
 DEPS_DIR=$(node "$TOOLS_DIR/paths.mjs" deps)
 OUT_DIR=$(node "$TOOLS_DIR/paths.mjs" out)
 
-# Runs a command with the emsdk version EmulatorJS 4.2.3 cores are built with.
+# Runs a command with the Emscripten SDK (emsdk) version EmulatorJS 4.2.3 cores use.
 emsdk_run() {
   mise exec "emsdk@$EMSDK_VERSION" -- "$@"
 }
