@@ -39,7 +39,7 @@ bool SWOGLWindow::Initialize(const WindowSystemInfo& wsi)
     return false;
 
 #ifdef __EMSCRIPTEN__
-  // The browser Software renderer runs without a GL context, so there is nothing to load or draw.
+  // The browser Software renderer does not draw with GL, so there is nothing to load or draw.
   if (wsi.type == WindowSystemType::Libretro)
   {
     m_has_gl = false;

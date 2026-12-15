@@ -60,7 +60,8 @@ public:
     const u8* pixels = static_cast<const SW::SWTexture*>(source_texture)->GetData(0, 0);
 #ifdef __EMSCRIPTEN__
     // The software texture holds RGBA bytes but libretro XRGB8888 is BGRA in memory.
-    m_bgra_frame.resize(static_cast<size_t>(source_texture->GetWidth()) * source_texture->GetHeight());
+    m_bgra_frame.resize(static_cast<size_t>(source_texture->GetWidth()) *
+                        source_texture->GetHeight());
     for (size_t i = 0; i < m_bgra_frame.size(); i++)
     {
       const u32 rgba = reinterpret_cast<const u32*>(pixels)[i];
@@ -68,12 +69,7 @@ public:
     }
     pixels = reinterpret_cast<const u8*>(m_bgra_frame.data());
 #endif
-    video_cb(
-      pixels,
-      source_rc.GetWidth(),
-      source_rc.GetHeight(),
-      source_texture->GetWidth() * 4
-    );
+    video_cb(pixels, source_rc.GetWidth(), source_rc.GetHeight(), source_texture->GetWidth() * 4);
     UpdateActiveConfig();
   }
 

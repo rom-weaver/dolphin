@@ -84,8 +84,12 @@ of a 50 ms timer.
 difference over the R, G and B values of 8x6 block averages of both images (0-255 scale), so moving objects and
 filtering differences count little while cropping, zoom and misplacement count a lot. It fails above
 `REFERENCE_MAX_DIFF` (default 20) or when the image sizes differ. The test DOL animates, so references are
-approximate: `reference/gxtest-software.png` is the Software renderer's frame of gxtest.dol at 1024x768. `FAIL_ON_GL_ERRORS=1` fails when any console message contains
-`WebGL:`, `GL_INVALID` or `INVALID_`.
+approximate: `reference/gxtest-software.png` is the Software renderer's frame of gxtest.dol at 1024x768.
+The check catches framing, cropping, flips and large color changes, not missing details.
+A gxbench.dol frame scores about 7 against the gxtest reference, the same as a correct gxtest frame.
+
+`FAIL_ON_GL_ERRORS=1` fails when any console message contains `WebGL:`, `GL_INVALID` or `INVALID_`.
+Accepted values are 0 (default) and 1.
 
 Dolphin gate run:
 

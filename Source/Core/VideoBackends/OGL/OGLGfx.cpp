@@ -533,8 +533,8 @@ void OGLGfx::ApplyDepthState(const DepthState state)
   const GLenum glCmpFuncs[8] = {GL_NEVER,   GL_LESS,     GL_EQUAL,  GL_LEQUAL,
                                 GL_GREATER, GL_NOTEQUAL, GL_GEQUAL, GL_ALWAYS};
   // Without reversed depth ranges the shaders emit inverted depth, so less/greater swap.
-  const GLenum glInvertedCmpFuncs[8] = {GL_NEVER,   GL_GREATER,  GL_EQUAL,  GL_GEQUAL,
-                                        GL_LESS, GL_NOTEQUAL, GL_LEQUAL, GL_ALWAYS};
+  const GLenum glInvertedCmpFuncs[8] = {GL_NEVER, GL_GREATER,  GL_EQUAL,  GL_GEQUAL,
+                                        GL_LESS,  GL_NOTEQUAL, GL_LEQUAL, GL_ALWAYS};
   const GLenum* cmp_funcs =
       g_backend_info.bSupportsReversedDepthRange ? glCmpFuncs : glInvertedCmpFuncs;
 

@@ -12,7 +12,8 @@
 //        Also logs the max lag of a 50 ms timer as a responsiveness diagnostic, and the frames per second.
 //      REFERENCE_PNG=<file> fails when the canvas screenshot differs from this image: both images are
 //        averaged into 8x6 blocks, and the mean absolute difference of the R, G and B block values (0-255)
-//        must not exceed REFERENCE_MAX_DIFF (default 20). A different image size fails.
+//        must not exceed REFERENCE_MAX_DIFF (default 20). A different image size fails. It catches
+//        framing, cropping and large color changes, not missing details.
 //      FAIL_ON_GL_ERRORS=1 fails when any console message contains "WebGL:", "GL_INVALID" or "INVALID_"
 import { spawn } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
@@ -80,7 +81,12 @@ if (!Number.isFinite(REFERENCE_MAX_DIFF) || REFERENCE_MAX_DIFF < 0) {
 }
 const REFERENCE_BLOCKS_ACROSS = 8;
 const REFERENCE_BLOCKS_DOWN = 6;
-const failOnGlErrors = process.env.FAIL_ON_GL_ERRORS === '1';
+const failOnGlErrorsValue = process.env.FAIL_ON_GL_ERRORS ?? '0';
+if (!['0', '1'].includes(failOnGlErrorsValue)) {
+  console.error(`usage error: FAIL_ON_GL_ERRORS must be 0 or 1, got "${failOnGlErrorsValue}"`);
+  process.exit(2);
+}
+const failOnGlErrors = failOnGlErrorsValue === '1';
 const GL_ERROR_PATTERN = /WebGL:|GL_INVALID|INVALID_/;
 const nullVideo = coreOptions.some(([, value]) => value === 'Null');
 const IGNORED_PAGE_ERRORS = [/Wake Lock/i];
