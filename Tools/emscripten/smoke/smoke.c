@@ -28,6 +28,9 @@ static void log_cb(enum retro_log_level level, const char* fmt, ...)
   va_end(ap);
 }
 
+// WasmJit counters (WasmJit.cpp): 0 JIT instances, 1 modules installed, 2 blocks translated, 3 rejected.
+extern unsigned gcw_jit_stat(int which);
+
 static const char* g_core_options;  // "dolphin_cpu_core=5,dolphin_xyz=abc"
 
 // Looks up key in g_core_options. Returns NULL when unset.
@@ -190,11 +193,28 @@ int main(int argc, char** argv)
          frames, dt, frames / dt, 100.0 * (frames / dt) / av.timing.fps, av.timing.fps,
          g_video_frames, g_dupe_frames, g_width, g_height, run_audio_frames);
   fflush(stdout);
+  const unsigned jits = gcw_jit_stat(0), modules = gcw_jit_stat(1), blocks = gcw_jit_stat(2), rejected = gcw_jit_stat(3);
+  printf("WasmJit: %u instance(s), %u module(s), %u block(s) translated, %u module(s) rejected\n", jits, modules,
+         blocks, rejected);
+  fflush(stdout);
   retro_unload_game();
   retro_deinit();
   if (run_audio_frames == 0)
   {
     fputs("SMOKE FAILED: no audio frames were produced\n", stderr);
+    _exit(1);
+  }
+  // The core is WasmJit when dolphin_cpu_core is unset (the web default) or 6.
+  const char* cpu_core = option_override("dolphin_cpu_core");
+  const bool wasm_jit = !cpu_core || strcmp(cpu_core, "6") == 0;
+  if (wasm_jit && (jits == 0 || blocks == 0 || modules == 0))
+  {
+    fputs("SMOKE FAILED: the CPU core is WasmJit but no block was translated\n", stderr);
+    _exit(1);
+  }
+  if (rejected != 0)
+  {
+    fputs("SMOKE FAILED: WasmJit rejected a module\n", stderr);
     _exit(1);
   }
   puts("SMOKE OK");

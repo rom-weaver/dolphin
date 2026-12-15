@@ -135,10 +135,24 @@ bool s_region_lazy = true;
 bool s_fast_l1 = true;  // direct access to the locked cache at 0xE0000000
 u32 s_gp_batch = 256;  // gather pipe bytes collected before the FIFO hand-over
 bool s_fast_ram = true, s_fast_psq = true, s_cache_cr = true, s_lazy_regs = true, s_regions = true;
+// Counters for gcw_jit_stat(): the CPU thread writes, anything can read (shared memory).
+volatile u32 s_stat_jits, s_stat_modules, s_stat_blocks, s_stat_rejected;
 }  // namespace
 
 // ---- helpers the generated WebAssembly imports (plain C names, kept alive for the page) ----------
 extern "C" {
+// Health of the translator, so a dead JIT can be detected from outside (smoke, boot-test):
+// 0 JIT instances created, 1 modules installed, 2 blocks translated, 3 modules rejected.
+EMSCRIPTEN_KEEPALIVE u32 gcw_jit_stat(int which)
+{
+  switch (which)
+  {
+  case 0: return s_stat_jits;
+  case 1: return s_stat_modules;
+  case 2: return s_stat_blocks;
+  default: return s_stat_rejected;
+  }
+}
 EMSCRIPTEN_KEEPALIVE void gcw_j_interp(InterpFn fn, u32 inst)
 {
   fn(*s_interp, UGeckoInstruction(inst));
@@ -183,20 +197,33 @@ EMSCRIPTEN_KEEPALIVE void gcw_j_perf(u32 cycles, u32 nls, u32 nfp)
 }
 }
 
+// The helpers in the order of the module's imports (names below in gcw_jit_instantiate). They are
+// reached through their function pointers (table indices), not through the instance's exports:
+// optimized links minify export names, so wasmExports['gcw_j_r8'] does not exist there.
+using HelperFn = void (*)();
+#define GCW_HELPER(f) reinterpret_cast<HelperFn>(&f)
+static const HelperFn s_helpers[] = {
+    GCW_HELPER(gcw_j_interp), GCW_HELPER(gcw_j_r8), GCW_HELPER(gcw_j_r16), GCW_HELPER(gcw_j_r32),
+    GCW_HELPER(gcw_j_w8), GCW_HELPER(gcw_j_w16), GCW_HELPER(gcw_j_w32), GCW_HELPER(gcw_j_checkexc),
+    GCW_HELPER(gcw_j_idle), GCW_HELPER(gcw_j_perf), GCW_HELPER(gcw_j_r64), GCW_HELPER(gcw_j_w64),
+    GCW_HELPER(gcw_j_gp8), GCW_HELPER(gcw_j_gp16), GCW_HELPER(gcw_j_gp32), GCW_HELPER(gcw_j_gp64),
+    GCW_HELPER(gcw_j_io_r16), GCW_HELPER(gcw_j_io_r32), GCW_HELPER(gcw_j_io_w16),
+    GCW_HELPER(gcw_j_io_w32), GCW_HELPER(gcw_j_gpcheck), GCW_HELPER(gcw_j_frsqrte),
+    GCW_HELPER(gcw_j_fres), GCW_HELPER(gcw_j_dcbf), GCW_HELPER(gcw_j_mftb)};
+
 // Compiles one module and puts its functions "f0".."f<n-1>" into this thread's function table.
 // Writes the table indices to out[]. Returns 0 on failure.
-EM_JS(int, gcw_jit_instantiate, (const u8* ptr, int len, int count, int* out, int reset), {
+EM_JS(int, gcw_jit_instantiate, (const u8* ptr, int len, int count, int* out, int reset, const HelperFn* helpers), {
   var st = globalThis.__gcwJit;
   if (!st) st = globalThis.__gcwJit = { free: [], all: [], imports: null };
   if (reset) { st.free = st.all.slice(); }
   try {
     if (!st.imports) {
-      var x = wasmExports;
       var names = ['interp', 'r8', 'r16', 'r32', 'w8', 'w16', 'w32', 'checkexc', 'idle', 'perf', 'r64', 'w64', 'gp8', 'gp16', 'gp32', 'gp64', 'io_r16', 'io_r32', 'io_w16', 'io_w32', 'gpcheck', 'frsqrte', 'fres', 'dcbf', 'mftb'];
       var e = { m: wasmMemory, t: wasmTable };
       for (var i = 0; i < names.length; i++) {
-        e[names[i]] = x['gcw_j_' + names[i]];
-        if (!e[names[i]]) throw new Error('missing export gcw_j_' + names[i]);
+        e[names[i]] = wasmTable.get(HEAPU32[(helpers >> 2) + i]);
+        if (!e[names[i]]) throw new Error('missing helper gcw_j_' + names[i]);
       }
       st.imports = { e: e };
     }
@@ -224,6 +251,19 @@ EM_JS(void, gcw_jit_release, (int idx), {
 
 namespace
 {
+void CountModule(bool installed, size_t blocks)
+{
+  if (installed)
+  {
+    s_stat_modules = s_stat_modules + 1;
+    s_stat_blocks = s_stat_blocks + static_cast<u32>(blocks);
+  }
+  else
+  {
+    s_stat_rejected = s_stat_rejected + 1;
+  }
+}
+
 // ---- a very small WebAssembly binary writer ------------------------------------------------------
 struct W
 {
@@ -1735,6 +1775,7 @@ public:
     analyzer.SetOption(PPCAnalyst::PPCAnalyzer::OPTION_BRANCH_FOLLOW);
     analyzer.SetOption(PPCAnalyst::PPCAnalyzer::OPTION_CONDITIONAL_CONTINUE);
     m_block_cache.Init();
+    s_stat_jits = s_stat_jits + 1;
     code_block.m_stats = &js.st;
     code_block.m_gpa = &js.gpa;
     code_block.m_fpa = &js.fpa;
@@ -2200,8 +2241,9 @@ private:
 
     std::vector<int> indices(batch.size());
     const bool ok = gcw_jit_instantiate(m.b.data(), static_cast<int>(m.b.size()),
-                                        static_cast<int>(batch.size()), indices.data(), m_reset_table) != 0;
+                                        static_cast<int>(batch.size()), indices.data(), m_reset_table, s_helpers) != 0;
     m_reset_table = false;
+    CountModule(ok, batch.size());
     if (!ok && s_chain)
     {
       // probably no WebAssembly tail calls in this browser: translate again without chaining
@@ -2227,13 +2269,8 @@ private:
       }
       blk->fn = reinterpret_cast<BlockFn>(static_cast<uintptr_t>(indices[i]));
     }
-    if (ok)
-    {
-    }
-    else
-    {
+    if (!ok)
       ERROR_LOG_FMT(DYNA_REC, "WasmJit: module rejected, {} blocks stay interpreted", batch.size());
-    }
   }
 
   void ReapDead()

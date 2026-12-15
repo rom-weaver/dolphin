@@ -14,6 +14,8 @@
 //        8x6 blocks. It fails when the mean R, G and B difference (0-255) exceeds REFERENCE_MAX_DIFF
 //        (default 20), or when the sizes differ. It catches framing, cropping and large color
 //        changes, not missing details.
+//      EXPECT_JIT=1 fails unless the WebAssembly JIT (dolphin_cpu_core=6) created modules and translated
+//        blocks and rejected none, read from the core's gcw_jit_stat counters (shared memory, so any thread)
 //      FAIL_ON_GL_ERRORS=1 fails when any console message contains "WebGL:", "GL_INVALID" or "INVALID_"
 import { spawn } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
@@ -87,6 +89,13 @@ if (!['0', '1'].includes(failOnGlErrorsValue)) {
   process.exit(2);
 }
 const failOnGlErrors = failOnGlErrorsValue === '1';
+const expectJitValue = process.env.EXPECT_JIT ?? '0';
+if (!['0', '1'].includes(expectJitValue)) {
+  console.error(`usage error: EXPECT_JIT must be 0 or 1, got "${expectJitValue}"`);
+  process.exit(2);
+}
+const expectJit = expectJitValue === '1';
+const JIT_WINDOW_MS = 30000;
 const GL_ERROR_PATTERN = /WebGL:|GL_INVALID|INVALID_/;
 const nullVideo = coreOptions.some(([, value]) => value === 'Null');
 const IGNORED_PAGE_ERRORS = [/Wake Lock/i];
@@ -234,6 +243,32 @@ async function checkAudio(page) {
   return isLive;
 }
 
+// Reads the WasmJit counters (instances, modules installed, blocks translated, modules rejected).
+// Blocks are translated once they are hot, so it waits for the first module.
+async function checkJit(page) {
+  const readStats = () => page.evaluate(() => {
+    const stat = window.EJS_emulator?.Module?._gcw_jit_stat;
+    return stat ? [0, 1, 2, 3].map((which) => stat(which)) : null;
+  });
+  const deadline = Date.now() + JIT_WINDOW_MS;
+  let stats = await readStats();
+  while (stats && stats[1] === 0 && Date.now() < deadline) {
+    await page.waitForTimeout(500);
+    stats = await readStats();
+  }
+  if (!stats) {
+    console.error('JIT check: the core has no gcw_jit_stat export');
+    return false;
+  }
+  const [jits, modules, blocks, rejected] = stats;
+  console.log(`WasmJit: ${jits} instance(s), ${modules} module(s), ${blocks} block(s) translated, ${rejected} module(s) rejected`);
+  if (modules === 0 || blocks === 0 || rejected !== 0) {
+    console.error('JIT check failed: expected translated modules and no rejected module');
+    return false;
+  }
+  return true;
+}
+
 // Keeps the page running, then checks errors, frame progress and timer responsiveness.
 async function runSoak(page, pageErrors) {
   await page.evaluate(() => {
@@ -318,6 +353,7 @@ try {
   exitCode = distinctColors >= MIN_DISTINCT_COLORS || nullVideo ? 0 : 1;
   if (exitCode) console.error('screenshot looks blank');
   if (expectAudio && !(await withDeadline(checkAudio(page), CHECK_DEADLINE_MS, 'audio check'))) exitCode = 1;
+  if (expectJit && !(await withDeadline(checkJit(page), JIT_WINDOW_MS + CHECK_DEADLINE_MS, 'JIT check'))) exitCode = 1;
   if (referencePng) {
     const difference = await blockMeanDifference(browser, screenshot, await readFile(referencePng));
     console.log(`reference ${referencePng}: block mean difference ${difference?.toFixed(3) ?? 'size mismatch'} (max ${REFERENCE_MAX_DIFF})`);

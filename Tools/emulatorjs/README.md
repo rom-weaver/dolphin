@@ -91,6 +91,13 @@ The check catches framing, cropping and large color changes, not missing details
 `FAIL_ON_GL_ERRORS=1` fails when any console message contains `WebGL:`, `GL_INVALID` or `INVALID_`.
 Accepted values are 0 (default) and 1.
 
+`EXPECT_JIT=1` fails unless the WebAssembly JIT (`dolphin_cpu_core=6`, the web default) is alive. It reads the
+core's `gcw_jit_stat` counters (modules installed, blocks translated, modules rejected) from the page and waits up to
+30 s for the first module. It fails when none was installed, no block was translated, or any module was rejected.
+The counters live in shared memory, so the check does not depend on which pthread worker runs the CPU thread
+(a busy CPU thread cannot answer `worker.evaluate`). Accepted values are 0 (default) and 1.
+The Node smoke (`Tools/emscripten/smoke`) applies the same rule when the CPU core is 6.
+
 Dolphin gate run:
 
 ```sh
@@ -108,6 +115,10 @@ Translated floating point code simplifies Dolphin's behavior: FPSCR result and e
 `a*c+b` is not fused, NaN payloads follow WebAssembly rules, and single-precision multiply does not pre-round its
 operand to 25 bits. Instructions without an inline translation use the exact interpreter function.
 The Node smoke takes core options as a fourth argument: `build-and-run.sh <build-dir> <game> 300 dolphin_cpu_core=5`.
+The generated modules import the C++ helpers by function pointer (table index), never by export name: optimized links
+(`-O3` in the RetroArch Makefile) minify the Wasm export names, so `wasmExports['gcw_j_r8']` is undefined there and
+every module was rejected, silently, with the JIT never translating a block. `gcw_jit_stat(0..3)` (instances, modules,
+blocks, rejected) makes this visible: the smoke prints it and fails on a dead JIT, `EXPECT_JIT=1` does the same in the browser.
 
 Worker crashes: `patches/retroarch-export-thread-crashed.patch` exports `__emscripten_thread_crashed`.
 A pthread exception then shows the real error instead of a `ReferenceError`.
