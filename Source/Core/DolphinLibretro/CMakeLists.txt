@@ -1,5 +1,14 @@
 
-add_library(dolphin_libretro SHARED
+# Emscripten has no shared libraries: the core is a static archive that
+# Tools/emscripten/build-libretro.sh merges and RetroArch links. CMake 3.30+
+# (policy CMP0164) rejects SHARED there instead of quietly building it static.
+if(EMSCRIPTEN)
+  set(DOLPHIN_LIBRETRO_LIBRARY_TYPE STATIC)
+else()
+  set(DOLPHIN_LIBRETRO_LIBRARY_TYPE SHARED)
+endif()
+
+add_library(dolphin_libretro ${DOLPHIN_LIBRETRO_LIBRARY_TYPE}
   Audio.cpp
   Boot.cpp
   Host.cpp
