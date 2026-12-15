@@ -17,7 +17,7 @@
 //      EXPECT_JIT=1 fails unless the WebAssembly JIT (dolphin_cpu_core=6) created modules and translated
 //        blocks and rejected none, read from the core's gcw_jit_stat counters (shared memory, so any thread)
 //      EXPECT_SAVE=1 reads the core's save file through EmulatorJS (getSaveFile), requires a 2 MiB card
-//        with a valid header, reloads the page and requires EmulatorJS to restore the same bytes
+//        with a valid header, waits for EmulatorJS to persist it, does a plain page.reload() (SAVE_RELOADS times, default 1) and requires the same bytes
 //      FAIL_ON_GL_ERRORS=1 fails when any console message contains "WebGL:", "WebGL warning:",
 //        "WebGL error:", "GL_INVALID" or "INVALID_"
 //      BROWSER=chromium|firefox (default chromium). Firefox needs a display and software GL:
@@ -299,7 +299,8 @@ const MEMORY_CARD_BYTES = 2 * 1024 * 1024;
 const MEMORY_CARD_HEADER_BYTES = 0x1fc;
 const MEMORY_CARD_BLOCK_BYTES = 0x2000;
 const MEMORY_CARD_SIZE_MBITS = 0x10;
-const SAVE_PERSIST_MS = 3000;
+const SAVE_PERSIST_MS = 15000;
+const SAVE_RELOADS = Number(process.env.SAVE_RELOADS ?? 1);
 
 // Returns why a memory card image is not a valid formatted 251-block card, or null.
 // The header checksums are the additive and inverse 16-bit sums over the first 0x1fc bytes.
@@ -334,29 +335,66 @@ async function readSaveFile(page) {
   return base64 === null ? null : Buffer.from(base64, 'base64');
 }
 
-// Reads the card, reloads the page (EmulatorJS keeps saves in IndexedDB) and reads it again.
-async function checkSave(page, pageUrl) {
+// Resolves once EmulatorJS's IndexedDB copy of the save file (IDBFS autoPersist, written
+// asynchronously) holds the same bytes as the core's save RAM.
+async function waitForPersistedSave(page) {
+  // getSaveFile rewrites the file and queues another persist, so call it once, not per poll.
+  await page.evaluate(() => { window.ejsSaveRam = window.EJS_emulator.gameManager.getSaveFile(); });
+  const deadline = Date.now() + SAVE_PERSIST_MS;
+  while (Date.now() < deadline) {
+    const persisted = await page.evaluate(async () => {
+      const manager = window.EJS_emulator.gameManager;
+      const save = window.ejsSaveRam;
+      const db = await new Promise((resolve, reject) => {
+        const request = indexedDB.open('/data/saves');
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      const record = await new Promise((resolve) => {
+        const request = db.transaction('FILE_DATA', 'readonly').objectStore('FILE_DATA').get(manager.getSaveFilePath());
+        request.onsuccess = () => resolve(request.result);
+      });
+      db.close();
+      // IDBFS stores the file as an Int8Array.
+      const stored = record?.contents && new Uint8Array(record.contents.buffer, record.contents.byteOffset, record.contents.length);
+      return Boolean(stored) && stored.length === save.length && save.every((byte, index) => byte === stored[index]);
+    });
+    if (persisted) return true;
+    await page.waitForTimeout(250);
+  }
+  return false;
+}
+
+// Reads the card, waits until EmulatorJS has persisted it to IndexedDB, does a plain page reload
+// (beforeunload included, as a user's reload or tab close runs it) and reads the card again.
+// SAVE_RELOADS repeats the reload and requires the same bytes every time.
+async function checkSave(page) {
+  const hashOf = (card) => createHash('sha256').update(card).digest('hex');
   const before = await readSaveFile(page);
   const problem = memoryCardProblem(before);
   if (problem) {
     console.error(`save check: ${problem}`);
     return false;
   }
-  const hashOf = (card) => createHash('sha256').update(card).digest('hex');
   console.log(`save: ${before.length} bytes, valid header, sha256 ${hashOf(before)}`);
-  await page.waitForTimeout(SAVE_PERSIST_MS);
-  await page.goto(pageUrl);
-  await page.waitForFunction(() => window.ejsGameStarted === true, null, { timeout: BOOT_TIMEOUT_MS });
-  const after = await readSaveFile(page);
-  const afterProblem = memoryCardProblem(after);
-  if (afterProblem) {
-    console.error(`save check after reload: ${afterProblem}`);
-    return false;
-  }
-  console.log(`save after reload: sha256 ${hashOf(after)}`);
-  if (!before.equals(after)) {
-    console.error('save check: the memory card changed across the reload');
-    return false;
+  for (let reload = 1; reload <= SAVE_RELOADS; reload += 1) {
+    if (!(await waitForPersistedSave(page))) {
+      console.error('save check: EmulatorJS did not persist the save file to IndexedDB');
+      return false;
+    }
+    await page.reload();
+    await page.waitForFunction(() => window.ejsGameStarted === true, null, { timeout: BOOT_TIMEOUT_MS });
+    const after = await readSaveFile(page);
+    const afterProblem = memoryCardProblem(after);
+    if (afterProblem) {
+      console.error(`save check after reload ${reload}: ${afterProblem}`);
+      return false;
+    }
+    console.log(`save after reload ${reload}: sha256 ${hashOf(after)}`);
+    if (!before.equals(after)) {
+      console.error(`save check: the memory card changed across reload ${reload}`);
+      return false;
+    }
   }
   return true;
 }
@@ -434,7 +472,7 @@ let exitCode = 1;
 try {
   const baseUrl = await server.ready;
   browser = await launchBrowser();
-  const page = await browser.newPage({ viewport: { width: 1024, height: 768 } });
+  const page = await (await browser.newContext({ viewport: { width: 1024, height: 768 } })).newPage();
   if (expectAudio) await page.addInitScript(AUDIO_PROBE);
   page.on('console', (message) => consoleLines.push(`[${message.type()}] ${message.text()}`));
   page.on('pageerror', (error) => {
@@ -474,7 +512,7 @@ try {
   if (RUN_SECONDS > 0 && !(await withDeadline(runSoak(page, pageErrors), RUN_SECONDS * 1000 + CHECK_DEADLINE_MS, 'run'))) {
     exitCode = 1;
   }
-  if (expectSave && !(await withDeadline(checkSave(page, pageUrl), BOOT_TIMEOUT_MS + SAVE_PERSIST_MS + CHECK_DEADLINE_MS, 'save check'))) {
+  if (expectSave && !(await withDeadline(checkSave(page), SAVE_RELOADS * (SAVE_PERSIST_MS + BOOT_TIMEOUT_MS) + CHECK_DEADLINE_MS, 'save check'))) {
     exitCode = 1;
   }
 } catch (error) {

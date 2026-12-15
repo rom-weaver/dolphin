@@ -16,7 +16,7 @@ archive=$build_dir/dolphin_libretro_emscripten.a
 # WasmJit adds translated blocks to the function table at run time, so the link needs
 # ALLOW_TABLE_GROWTH.
 CORE_EXTENSIONS=elf,dol,gcm,iso,tgc,ciso,gcz,rvz,wia \
-  EXTRA_EMCC_FLAGS="-sALLOW_TABLE_GROWTH=1" \
+  EXTRA_EMCC_FLAGS="-sALLOW_TABLE_GROWTH=1 --pre-js=$TOOLS_DIR/idbfs-keep-saves.js" \
   INITIAL_HEAP=${INITIAL_HEAP:-1073741824} \
   "$TOOLS_DIR/build-core.sh" "$archive" dolphin
 
