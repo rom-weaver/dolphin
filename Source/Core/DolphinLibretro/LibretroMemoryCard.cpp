@@ -2,6 +2,7 @@
 
 #include "DolphinLibretro/LibretroMemoryCard.h"
 
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <mutex>
@@ -31,11 +32,13 @@ bool IsInBounds(u32 address, s32 length)
   return length >= 0 && static_cast<u64>(address) + static_cast<u64>(length) <= CARD_SIZE_BYTES;
 }
 
-bool HasValidHeader()
+// The save RAM holds no card before the frontend loads a .srm: all 0x00 or all 0xFF. Any other
+// content is a card, even a damaged one, and is kept as-is so no saves on it are erased.
+bool HasNoCard()
 {
-  Memcard::Header header;
-  std::memcpy(&header, s_card_data.data(), sizeof(header));
-  return !header.CheckForErrors(CARD_SIZE_MBITS).HasCriticalErrors();
+  const auto is_byte = [](u8 byte) { return [byte](u8 value) { return value == byte; }; };
+  return std::ranges::all_of(s_card_data, is_byte(0x00)) ||
+         std::ranges::all_of(s_card_data, is_byte(0xFF));
 }
 
 void FormatCard(bool shift_jis)
@@ -55,10 +58,10 @@ LibretroMemoryCard::LibretroMemoryCard(ExpansionInterface::Slot card_slot, bool 
     : MemoryCardBase(card_slot, CARD_SIZE_MBITS)
 {
   std::lock_guard lock(s_card_mutex);
-  if (HasValidHeader())
+  if (!HasNoCard())
     return;
 
-  INFO_LOG_FMT(EXPANSIONINTERFACE, "No valid memory card in save RAM, formatting a new one.");
+  INFO_LOG_FMT(EXPANSIONINTERFACE, "No memory card in save RAM, formatting a new one.");
   FormatCard(shift_jis);
 }
 
