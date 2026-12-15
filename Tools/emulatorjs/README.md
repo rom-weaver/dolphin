@@ -37,10 +37,15 @@ Wii formats (wbfs, wad) are not offered. `m3u` is left out on purpose.
 When a core lists m3u or cue, EmulatorJS 4.2.3 replaces the loaded file with generated `<name>-0.cue`.
 Dolphin cannot boot that file.
 
-System zip layout: `dolphin-emu/Sys/...` (from `Data/Sys`), with no directory entries (`zip -r -D`).
+System zip layout: `dolphin-emu/Sys/...` (the allowlist below, from `Data/Sys`), with no directory entries (`zip -r -D`).
 A directory entry makes the EmulatorJS file writer throw an uncaught `ErrnoError` and the game never starts.
 The page maps it with `EJS_externalFiles = { '/home/web_user/retroarch/system/': '/system.zip' }`; the
 trailing-slash key means "extract the archive into this directory".
+
+The zip holds only what a GameCube boot reads: `GC/`, `GameSettings/`, `Shaders/`, `codehandler.bin` and the
+OSD font (`Resources/OSD_Font.ttf` and its copyright file), plus `dolphin-emu/NOTICE` ([NOTICE](NOTICE) lists the
+licences). Themes, flags, title databases and `Wii/` are left out: 2,642 entries and 3.28 MB became 1,945 entries
+and 1.19 MB.
 
 Core output URLs EmulatorJS requests (serve.mjs overlays `$OUT_DIR` on the data dir):
 `/cores/<name>-thread-wasm.data` and `/cores/reports/<name>.json`. A missing file 404s, and EmulatorJS
