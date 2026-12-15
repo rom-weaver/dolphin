@@ -357,7 +357,7 @@ size_t MemPhysical()
   sysctl(mib, 2, &physical_memory, &length, nullptr, 0);
   return physical_memory;
 #elif defined(__EMSCRIPTEN__)
-  // No sysinfo() in the Emscripten libc; the wasm heap limit is the real bound.
+  // No sysinfo() in the Emscripten libc; the WebAssembly heap limit is the real bound.
   return emscripten_get_heap_max();
 #elif defined __HAIKU__
   system_info sysinfo;
