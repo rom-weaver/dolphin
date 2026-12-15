@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Builds the Dolphin libretro core for EmulatorJS 4.2.3 (GameCube only).
+# Builds the Dolphin libretro core for EmulatorJS 4.2.3 and packages only GameCube formats.
 # Writes $OUT_DIR/cores/dolphin-thread-wasm.data and $OUT_DIR/dolphin-sys.zip.
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 
 [ $# -le 1 ] || { echo "usage: $0 [emscripten-build-dir]" >&2; exit 2; }
-build_dir=${1:-$REPO_ROOT/.cache/agents/build/emcc}
+build_dir=${1:-$OUT_DIR/build/dolphin/emcc}
 case "$build_dir" in /*) ;; *) build_dir=$PWD/$build_dir ;; esac
 
 "$REPO_ROOT/Tools/emscripten/build-libretro.sh" "$build_dir"

@@ -178,6 +178,7 @@ static void PushSamples(const s16* data, size_t frames)
     return;
   if (emscripten_is_main_runtime_thread())
   {
+    DrainQueue();  // keep order with samples queued from other threads
     batch_cb(data, frames);
     return;
   }

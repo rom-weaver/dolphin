@@ -2,6 +2,7 @@
 // Serves EmulatorJS 4.2.3 data with locally built cores overlaid and cross-origin isolated.
 // Adds a test page at /?core=<name>&rom=<url>.
 import { createServer } from 'node:http';
+import { existsSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { dirname, normalize, resolve, sep } from 'node:path';
@@ -82,6 +83,10 @@ const overlayDirs = [
   dataDir,
 ].map((dir) => resolve(dir));
 const systemZip = values['system-zip'] ? resolve(values['system-zip']) : null;
+if (systemZip && !existsSync(systemZip)) {
+  console.error(`error: --system-zip file not found: ${systemZip}`);
+  process.exit(2);
+}
 const romDir = values['rom-dir'] ? resolve(values['rom-dir']) : null;
 
 // Returns the file under root for a URL path, or null when it escapes root.

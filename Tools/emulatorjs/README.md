@@ -20,10 +20,10 @@ Environment: `PTHREAD_POOL_SIZE` (32), `STACK_SIZE` (8388608), `INITIAL_HEAP` (5
 `HAVE_CHD` (0), `HAVE_AL` (0), `AUDIO` (rwebaudio or none), `ASYNC` (0), `CORE_EXTENSIONS`
 (comma list), `CORE_SAVE_EXT` (srm).
 
-## Build the Dolphin core (GameCube only)
+## Build the Dolphin core (GameCube extensions only)
 
 ```sh
-Tools/emulatorjs/build-dolphin.sh [emscripten-build-dir]   # default .cache/agents/build/emcc
+Tools/emulatorjs/build-dolphin.sh [emscripten-build-dir]   # default $OUT_DIR/build/dolphin/emcc
 ```
 
 Runs `Tools/emscripten/build-libretro.sh` into that dir, then `build-core.sh` with `INITIAL_HEAP=1073741824`
@@ -82,7 +82,7 @@ EJS_DATA_DIR=... PLAYWRIGHT_DIR=... SYSTEM_ZIP=$OUT_DIR/dolphin-sys.zip CORE_OPT
   RUN_SECONDS=20 EXPECT_AUDIO=1 Tools/emulatorjs/boot-test.mjs dolphin gxtest.dol <out-dir>
 ```
 
-Worker crashes: the RetroArch patch exports `__emscripten_thread_crashed`, so a pthread exception shows as
-the real error instead of a `ReferenceError`.
+Worker crashes: `patches/retroarch-export-thread-crashed.patch` exports `__emscripten_thread_crashed`.
+A pthread exception then shows the real error instead of a `ReferenceError`.
 
 Audio driver and its limits: see [AUDIO.md](AUDIO.md).

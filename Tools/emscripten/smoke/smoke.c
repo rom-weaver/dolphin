@@ -91,6 +91,21 @@ static double now(void)
   return ts.tv_sec + ts.tv_nsec * 1e-9;
 }
 
+// Parses a whole positive int. long is 32-bit on wasm32: an out-of-range count saturates and
+// sets ERANGE.
+static bool parse_frames(const char* text, int* out)
+{
+  char* end;
+  errno = 0;
+  const long n = strtol(text, &end, 10);
+  if (end == text || *end != '\0' || errno == ERANGE)
+    return false;
+  if (n < 1 || n > INT_MAX)
+    return false;
+  *out = (int)n;
+  return true;
+}
+
 int main(int argc, char** argv)
 {
   if (argc < 4)
@@ -101,18 +116,10 @@ int main(int argc, char** argv)
   g_system_dir = argv[1];
   g_save_dir = argv[2];
   int frames = 300;
-  if (argc > 4)
+  if (argc > 4 && !parse_frames(argv[4], &frames))
   {
-    char* end;
-    errno = 0;
-    // long is 32-bit on wasm32: an out-of-range count saturates and sets ERANGE.
-    const long n = strtol(argv[4], &end, 10);
-    if (end == argv[4] || *end != '\0' || errno == ERANGE || n < 1 || n > INT_MAX)
-    {
-      fprintf(stderr, "usage: %s <system-dir> <save-dir> <game> [frames >= 1]\n", argv[0]);
-      return 2;
-    }
-    frames = (int)n;
+    fprintf(stderr, "usage: %s <system-dir> <save-dir> <game> [frames >= 1]\n", argv[0]);
+    return 2;
   }
 
   struct retro_system_info info;

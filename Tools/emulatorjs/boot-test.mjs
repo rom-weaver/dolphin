@@ -201,6 +201,16 @@ async function runSoak(page, pageErrors) {
   return ok;
 }
 
+// A frozen page never answers page.evaluate, so checks fail at a deadline instead of hanging.
+const CHECK_DEADLINE_MS = 30000;
+function withDeadline(promise, ms, label) {
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} did not finish in ${ms} ms; the page may be frozen`)), ms);
+  });
+  return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
+}
+
 await mkdir(outDir, { recursive: true });
 const server = startServer(dirname(resolve(romFile)));
 const consoleLines = [];
@@ -234,8 +244,10 @@ try {
   console.log(`game started; distinct colors in screenshot: ${distinctColors}`);
   exitCode = distinctColors >= MIN_DISTINCT_COLORS || nullVideo ? 0 : 1;
   if (exitCode) console.error('screenshot looks blank');
-  if (expectAudio && !(await checkAudio(page))) exitCode = 1;
-  if (RUN_SECONDS > 0 && !(await runSoak(page, pageErrors))) exitCode = 1;
+  if (expectAudio && !(await withDeadline(checkAudio(page), CHECK_DEADLINE_MS, 'audio check'))) exitCode = 1;
+  if (RUN_SECONDS > 0 && !(await withDeadline(runSoak(page, pageErrors), RUN_SECONDS * 1000 + CHECK_DEADLINE_MS, 'run'))) {
+    exitCode = 1;
+  }
 } catch (error) {
   exitCode = 1;
   console.error(`boot failed: ${error.message}`);
