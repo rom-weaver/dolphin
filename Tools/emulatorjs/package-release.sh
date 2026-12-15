@@ -27,6 +27,8 @@ need "$here/THIRD_PARTY_NOTICES"
 [ "$missing" -eq 0 ] || exit 1
 
 commit=$(git -C "$repo" rev-parse HEAD) || { echo "error: cannot read the source commit" >&2; exit 1; }
+# Read before copying, so a release directory inside the repository does not count as a change.
+dirty=$(git -C "$repo" status --porcelain)
 
 mkdir -p "$rel"
 for name in dolphin-thread-wasm.data dolphin.json dolphin-sys.zip NOTICE THIRD_PARTY_NOTICES SHA256SUMS; do
@@ -43,6 +45,6 @@ cp "$here/THIRD_PARTY_NOTICES" "$rel/THIRD_PARTY_NOTICES"
 echo "release assets in $rel:"
 cat "$rel/SHA256SUMS"
 echo "source commit: $commit"
-if [ -n "$(git -C "$repo" status --porcelain)" ]; then
+if [ -n "$dirty" ]; then
   echo "warning: the working tree has uncommitted changes; the binaries may not match $commit" >&2
 fi

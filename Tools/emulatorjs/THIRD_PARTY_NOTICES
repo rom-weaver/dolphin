@@ -17,6 +17,7 @@ Components with no notice to reproduce (public domain, or an exception for binar
   (public domain), stb (RetroArch deps/stb: public domain or MIT, choice of the user),
   dlmalloc (Emscripten malloc, public domain).
 GPL-licensed components (FreeSurround, LZO, RetroArch, Dolphin) fall under the GPL texts below.
+The two LGPL-2.1-or-later RetroArch video filters are listed with libiconv.
 
 
 
@@ -828,7 +829,8 @@ Public License instead of this License.  But first, please read
 
 
 ================================================================================
-GNU Lesser General Public License 2.1 (libiconv and libcharset)
+GNU Lesser General Public License 2.1 (libiconv and libcharset; RetroArch gfx/video_filters
+blargg_ntsc_snes with snes_ntsc, and upscale_1_66x_fast, Copyright 2019 hi-ban, Nebuleon)
 Licence: LGPL-2.1-or-later
 Text from: /usr/share/common-licenses/LGPL-2.1 (Externals/libiconv has no copy of COPYING.LIB; sources are in Externals/libiconv and the core archive is relinkable from this repository)
 ================================================================================

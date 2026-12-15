@@ -60,11 +60,13 @@ The core queues off-main-thread samples (Emscripten only) and `retro_run` drains
 For a maintainer. Commit first, so the printed source commit matches the binaries.
 
 ```sh
+export OUT_DIR="$(node Tools/emulatorjs/paths.mjs out)"
 Tools/emulatorjs/build-dolphin.sh                                   # build the core and dolphin-sys.zip
-EJS_DATA_DIR=... PLAYWRIGHT_DIR=... Tools/emulatorjs/boot-test.mjs dolphin <rom-file> <test-out-dir>   # gate
-Tools/emulatorjs/package-release.sh "$OUT_DIR" release              # copies assets, writes SHA256SUMS
+SYSTEM_ZIP="$OUT_DIR/dolphin-sys.zip" EJS_DATA_DIR=... PLAYWRIGHT_DIR=... \
+  Tools/emulatorjs/boot-test.mjs dolphin <rom-file> <test-out-dir>  # gate, with the gate run's checks
+Tools/emulatorjs/package-release.sh "$OUT_DIR" "$OUT_DIR/release"   # copies assets, writes SHA256SUMS
 git tag <tag> && git push <remote> <tag>
-gh release create <tag> release/* --repo rom-weaver/dolphin
+gh release create <tag> "$OUT_DIR"/release/* --repo rom-weaver/dolphin
 ```
 
 `package-release.sh` copies `dolphin-thread-wasm.data`, `dolphin.json`, `dolphin-sys.zip`, `NOTICE` and
