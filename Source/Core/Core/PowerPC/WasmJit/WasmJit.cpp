@@ -125,17 +125,20 @@ u32 s_ram_limit;           // RAM size minus 8, so an 8-byte access cannot run p
 u32 s_ram_mask;            // RAM allocation (a power of two) minus 1
 u32 s_l1_base, s_l1_size;  // locked L1 cache (games use it at 0xE0000000 as fast scratch memory)
 u32 s_dbat, s_vmem_base, s_vmem_mask;  // Dolphin's data BAT table and fake-VMEM area (0x7E000000)
-bool s_fast_bat = true;  // translate other addresses through the BAT table in generated code
-bool s_direct_abi = true;
+// Fixed feature toggles. The "off" paths are kept for bisecting JIT bugs and are untested.
+// s_fast_bat translates other addresses through the BAT table in generated code.
+constexpr bool s_fast_bat = true;
+constexpr bool s_direct_abi = true;
 // Block chaining: at the end of a block, look up the next block in Dolphin's fast block map and
 // tail-call it while the time slice lasts, instead of returning to C++ for every block.
 bool s_chain = true;  // switched off when the engine has no tail calls (probed once at start)
 u32 s_fast_map;       // address of JitBaseBlockCache's fast block map (fallback variant)
-bool s_chain_ext = true;
-bool s_region_lazy = true;
-bool s_fast_l1 = true;  // direct access to the locked cache at 0xE0000000
-u32 s_gp_batch = 256;   // gather pipe bytes collected before the FIFO hand-over
-bool s_fast_ram = true, s_fast_psq = true, s_cache_cr = true, s_lazy_regs = true, s_regions = true;
+constexpr bool s_chain_ext = true;
+constexpr bool s_region_lazy = true;
+constexpr bool s_fast_l1 = true;  // direct access to the locked cache at 0xE0000000
+u32 s_gp_batch = 256;             // gather pipe bytes collected before the FIFO hand-over
+constexpr bool s_fast_ram = true, s_fast_psq = true, s_cache_cr = true, s_lazy_regs = true,
+               s_regions = true;
 // Counters for gcw_jit_stat(): the CPU thread writes, anything can read (shared memory).
 volatile u32 s_stat_jits, s_stat_modules, s_stat_blocks, s_stat_rejected;
 }  // namespace
@@ -934,23 +937,6 @@ public:
   // kind: 0 u8, 1/2 u16, 3 u32. Pushes the (zero-extended) i32 value.
   void Read(int kind)
   {
-    if (direct)
-    {
-      DirectPtr();
-      if (kind == 0)
-        memb(0x2D, 0);
-      else if (kind == 3)
-      {
-        memb(0x28, 0);
-        Bswap32();
-      }
-      else
-      {
-        memb(0x2F, 0);
-        Bswap16();
-      }
-      return;
-    }
     if (!s_fast_ram)
     {
       get(T0);
@@ -974,6 +960,13 @@ public:
       Bswap16();
     }
     Else();
+    if (direct)  // r1/r2/r13 base: only plain RAM is inline, anything else takes the MMU helper
+    {
+      get(T0);
+      call(kind == 0 ? FN_R8 : kind == 3 ? FN_R32 : FN_R16);
+      End();
+      return;
+    }
     if (UseL1())
     {
       L1Check(kind == 0 ? 1 : kind == 3 ? 4 : 2);
@@ -1040,23 +1033,6 @@ public:
   }
   void Read64()  // pushes i64
   {
-    if (direct)
-    {
-      DirectPtr();
-      memb(0x28, 0);
-      Bswap32();
-      op(0xAD);
-      I64(32);
-      op(0x86);
-      DirectPtr();
-      I32(4);
-      op(0x6A);
-      memb(0x28, 0);
-      Bswap32();
-      op(0xAD);
-      op(0x84);
-      return;
-    }
     if (!s_fast_ram)
     {
       get(T0);
@@ -1080,6 +1056,13 @@ public:
     op(0xAD);
     op(0x84);
     Else();
+    if (direct)  // r1/r2/r13 base: only plain RAM is inline, anything else takes the MMU helper
+    {
+      get(T0);
+      call(FN_R64);
+      End();
+      return;
+    }
     if (UseL1())
     {
       L1Check(8);
@@ -1132,26 +1115,6 @@ public:
   // value in local `v` (i32), kind: 0 u8, 1 u16, 3 u32
   void Write(int kind, int v)
   {
-    if (direct)
-    {
-      DirectPtr();
-      get(v);
-      if (kind == 0)
-        memb(0x3A, 0);
-      else if (kind == 3)
-      {
-        Bswap32();
-        memb(0x36, 0);
-      }
-      else
-      {
-        I32(0xFFFF);
-        op(0x71);
-        Bswap16();
-        memb(0x3B, 0);
-      }
-      return;
-    }
     if (!s_fast_ram)
     {
       get(v);
@@ -1178,6 +1141,14 @@ public:
       memb(0x3B, 0);
     }
     Else();
+    if (direct)  // r1/r2/r13 base: only plain RAM is inline, anything else takes the MMU helper
+    {
+      get(v);
+      get(T0);
+      call(kind == 0 ? FN_W8 : kind == 3 ? FN_W32 : FN_W16);
+      End();
+      return;
+    }
     if (UseL1())
     {
       L1Check(kind == 0 ? 1 : kind == 3 ? 4 : 2);
@@ -1255,24 +1226,6 @@ public:
   }
   void Write64(int v)  // value in i64 local `v`
   {
-    if (direct)
-    {
-      DirectPtr();
-      get(v);
-      I64(32);
-      op(0x88);
-      op(0xA7);
-      Bswap32();
-      memb(0x36, 0);
-      DirectPtr();
-      I32(4);
-      op(0x6A);
-      get(v);
-      op(0xA7);
-      Bswap32();
-      memb(0x36, 0);
-      return;
-    }
     if (!s_fast_ram)
     {
       get(v);
@@ -1297,6 +1250,14 @@ public:
     Bswap32();
     memb(0x36, 0);
     Else();
+    if (direct)  // r1/r2/r13 base: only plain RAM is inline, anything else takes the MMU helper
+    {
+      get(v);
+      get(T0);
+      call(FN_W64);
+      End();
+      return;
+    }
     if (UseL1())
     {
       L1Check(8);
@@ -1459,15 +1420,9 @@ public:
     set(T0);
     direct = s_direct_abi && (ra == 1 || ra == 2 || ra == 13);
   }
-  // EABI: r1 (stack), r2 and r13 (small data areas) always point into main RAM, so accesses based
-  // on them skip the RAM check and address the RAM buffer directly (masked to its 32 MB allocation)
+  // EABI: r1 (stack), r2 and r13 (small data areas) usually point into main RAM. Accesses based on
+  // them emit only the RAM range check and the helper call, not the locked cache or BAT code.
   bool direct = false;
-  void DirectPtr()
-  {
-    get(T0);
-    I32(s_ram_mask);
-    op(0x71);
-  }  // + s_ram_base via memb
   void EA_X(u32 inst)
   {
     direct = false;
