@@ -164,6 +164,7 @@ void retro_init(void)
 void retro_deinit(void)
 {
   Libretro::g_emuthread_launched = false;
+  Libretro::Audio::ClearQueue();
 #ifdef PERF_TEST
   perf_cb.perf_log();
 #endif
@@ -557,6 +558,8 @@ void retro_run(void)
 
   if (Libretro::Input::g_has_microphone_support)
     poll_microphone();
+
+  Libretro::Audio::DrainQueue();
 }
 
 size_t retro_serialize_size(void)

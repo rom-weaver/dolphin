@@ -18,6 +18,10 @@ static constexpr unsigned int DEFAULT_SAMPLE_RATE = 48000;
 static constexpr unsigned int LEGACY_DEFAULT_SAMPLE_RATE = 32000;
 
 void Reset();
+// Emscripten: samples pushed off the main thread are queued; retro_run drains them on the main
+// thread. No-ops elsewhere.
+void DrainQueue();
+void ClearQueue();
 void Init();
 unsigned int GetCoreSampleRate();
 unsigned int GetRetroSampleRate();

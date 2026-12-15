@@ -7,6 +7,13 @@
 #include "VideoCommon/Present.h"
 #include "DolphinLibretro/Common/Globals.h"
 
+#include <algorithm>
+#include <deque>
+#include <mutex>
+#ifdef __EMSCRIPTEN__
+#include <emscripten/threading.h>
+#endif
+
 namespace Libretro
 {
 namespace Audio
@@ -80,6 +87,7 @@ void Reset()
   g_use_call_back_audio = Libretro::Options::GetCached<int>(Libretro::Options::audio::CALL_BACK_AUDIO,
     CallBackMode::SYNC_PER_FRAME);
   g_audio_state_cb = false;
+  ClearQueue();
 }
 
 void Init()
@@ -130,6 +138,70 @@ void Init()
   }
 }
 
+#ifdef __EMSCRIPTEN__
+// The frontend's audio driver (EmulatorJS rwebaudio) lives on the main thread, so samples from
+// Dolphin's CPU thread are queued here and handed to batch_cb from retro_run.
+static constexpr size_t QUEUE_CAP_SAMPLES = 24000;  // ~0.5 s of stereo frames at 48 kHz
+static std::mutex g_queue_mutex;
+static std::deque<s16> g_queue;  // interleaved stereo s16
+static unsigned g_queue_drop_log{0};
+
+void DrainQueue()
+{
+  if (!batch_cb || !emscripten_is_main_runtime_thread())
+    return;
+  s16 chunk[MAX_SAMPLES * 2];
+  for (;;)
+  {
+    size_t frames;
+    {
+      std::lock_guard lk(g_queue_mutex);
+      frames = std::min<size_t>(g_queue.size() / 2, MAX_SAMPLES);
+      if (frames == 0)
+        return;
+      std::copy_n(g_queue.begin(), frames * 2, chunk);
+      g_queue.erase(g_queue.begin(), g_queue.begin() + frames * 2);
+    }
+    batch_cb(chunk, frames);
+  }
+}
+
+void ClearQueue()
+{
+  std::lock_guard lk(g_queue_mutex);
+  g_queue.clear();
+}
+
+static void PushSamples(const s16* data, size_t frames)
+{
+  if (!batch_cb || frames == 0)
+    return;
+  if (emscripten_is_main_runtime_thread())
+  {
+    batch_cb(data, frames);
+    return;
+  }
+  std::lock_guard lk(g_queue_mutex);
+  g_queue.insert(g_queue.end(), data, data + frames * 2);
+  if (g_queue.size() > QUEUE_CAP_SAMPLES * 2)
+  {
+    const size_t drop = g_queue.size() - QUEUE_CAP_SAMPLES * 2;
+    g_queue.erase(g_queue.begin(), g_queue.begin() + drop);
+    if ((g_queue_drop_log++ % 64) == 0)
+      WARN_LOG_FMT(AUDIO, "Libretro audio queue full, dropped {} samples (x{})", drop / 2,
+                   g_queue_drop_log);
+  }
+}
+#else
+void DrainQueue() {}
+void ClearQueue() {}
+
+static inline void PushSamples(const s16* data, size_t frames)
+{
+  batch_cb(data, frames);
+}
+#endif
+
 inline unsigned GetSamplesForFrame(unsigned sample_rate)
 {
   double frame_time_sec =
@@ -176,20 +248,20 @@ void Stream::Update(unsigned int num_samples)
 
   // First push the minimum threshold block
   m_mixer->Mix(m_buffer, MIN_SAMPLES);
-  batch_cb(m_buffer, MIN_SAMPLES);
+  PushSamples(m_buffer, MIN_SAMPLES);
   avail -= MIN_SAMPLES;
 
   // Then push any remaining in MAX_SAMPLES chunks
   while (avail > MAX_SAMPLES)
   {
     m_mixer->Mix(m_buffer, MAX_SAMPLES);
-    batch_cb(m_buffer, MAX_SAMPLES);
+    PushSamples(m_buffer, MAX_SAMPLES);
     avail -= MAX_SAMPLES;
   }
   if (avail)
   {
     m_mixer->Mix(m_buffer, avail);
-    batch_cb(m_buffer, avail);
+    PushSamples(m_buffer, avail);
   }
 }
 
@@ -208,14 +280,14 @@ void Stream::MixAndPush(unsigned int num_samples)
   while (avail >= MAX_SAMPLES)
   {
     m_mixer->Mix(m_buffer, MAX_SAMPLES);
-    batch_cb(m_buffer, MAX_SAMPLES);
+    PushSamples(m_buffer, MAX_SAMPLES);
     avail -= MAX_SAMPLES;
   }
   
   if (avail >= MIN_SAMPLES)
   {
     m_mixer->Mix(m_buffer, avail);
-    batch_cb(m_buffer, avail);
+    PushSamples(m_buffer, avail);
   }
   else if (avail > 0)
   {
@@ -286,7 +358,7 @@ void Stream::ProcessCallBack()
     // Use frame time to decide how much to push
     unsigned to_mix = GetSamplesForFrame(m_sample_rate);
     m_mixer->Mix(m_buffer, to_mix);
-    batch_cb(m_buffer, to_mix);
+    PushSamples(m_buffer, to_mix);
 
     return;
   }
@@ -295,7 +367,7 @@ void Stream::ProcessCallBack()
   // Clamp to sane range
   to_mix = std::clamp(to_mix, MIN_SAMPLES, MAX_SAMPLES);
   m_mixer->Mix(m_buffer, to_mix);
-  batch_cb(m_buffer, to_mix);
+  PushSamples(m_buffer, to_mix);
 }
 } // namespace Audio
 
