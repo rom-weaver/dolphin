@@ -64,7 +64,8 @@ writes it into the in-memory file system (MEMFS), so the file is held in browser
 
 Peak resident set size (RSS) of the Chromium process tree, sampled every 0.5 s.
 Measured from browser launch to game start.
-The disc is sparse and synthetic: magic at 0x1C, ID GXTE01, Null renderer. Such a disc never runs.
+The disc is sparse and synthetic: magic at 0x1C, ID GXTE01. Such a disc never boots (see [Boot failures](#boot-failures)).
+The runs asked for `dolphin_renderer=Null`, which a release build drops, so the renderer was the default Hardware.
 The figures are Chromium only.
 
 | disc | peak RSS |
@@ -121,7 +122,9 @@ The title must make sound; gxtest is silent. `KEYS=wait=2000,ArrowDown,z` presse
 (EmulatorJS maps Enter to Start, arrows to the D-pad, `z` to A and `x` to B).
 The run ends with `peak browser RSS`, the process tree sampled every 0.5 s (also printed at game start).
 `SYSTEM_ZIP=<file>` and `CORE_OPTIONS=key=value,key=value` pass the system zip and core options to the page
-(any option value `Null` skips the blank-screenshot check). `RUN_SECONDS=<n>` (default 0, off) keeps the page
+(an option value `Null` skips the blank-screenshot check only when the core declares `Null` for that
+option, as a debug build does; a release build does not, see [Boot failures](#boot-failures)). The declared values come from
+`EJS_emulator.gameManager.getCoreOptions()`, EmulatorJS 4.2.3's core option list. `RUN_SECONDS=<n>` (default 0, off) keeps the page
 running n seconds after game start. It fails on any page error except the Wake Lock denial. It also fails
 when the emulator frame count does not advance or page timers stop. It logs the frames per second and the max lag
 of a 50 ms timer.
@@ -159,12 +162,36 @@ The counters live in shared memory, so the check does not depend on which pthrea
 (a busy CPU thread cannot answer `worker.evaluate`). Accepted values are 0 (default) and 1.
 The Node smoke (`Tools/emscripten/smoke`) applies the same rule when the CPU core is 6.
 
-Dolphin gate run:
+Dolphin gate run (Hardware renderer, the one a release build runs; omit `EXPECT_AUDIO` under Firefox, where the
+AudioContext stays suspended under xvfb):
 
 ```sh
-EJS_DATA_DIR=... PLAYWRIGHT_DIR=... SYSTEM_ZIP=$OUT_DIR/dolphin-sys.zip CORE_OPTIONS=dolphin_renderer=Null \
-  RUN_SECONDS=20 EXPECT_AUDIO=1 Tools/emulatorjs/boot-test.mjs dolphin gxtest.dol <out-dir>
+EJS_DATA_DIR=... PLAYWRIGHT_DIR=... SYSTEM_ZIP=$OUT_DIR/dolphin-sys.zip \
+  REFERENCE_PNG=Tools/emulatorjs/reference/gxtest-software.png FAIL_ON_GL_ERRORS=1 EXPECT_AUDIO=1 \
+  EXPECT_JIT=1 EXPECT_VOLUME=1 EXPECT_SAVE=1 RUN_SECONDS=20 \
+  Tools/emulatorjs/boot-test.mjs dolphin gxtest.dol <out-dir>
 ```
+
+### Boot failure regression
+
+`EXPECT_BOOT_FAILURE=1` (0 or 1) checks that a disc that cannot boot is reported.
+It passes only when `window.EJS_dolphinBootFailure` is set or the console shows a `DOLPHIN_BOOT_FAILED: ` line within
+45 s, and the page still answers afterwards. It fails, with the cause, when the game starts normally or nothing is
+reported (a frozen page, or a core without the report). The audio, volume, JIT, save, reference, GL error, soak and key
+settings do not apply: combining any of them with this mode is a usage error (exit 2).
+
+A small bad disc needs no real game: a sparse GameCube image with the magic `0xC2339F3D` at 0x1C, a game ID, and zeros
+elsewhere. Write it in a scratch directory:
+
+```sh
+truncate -s 1M bad.iso
+printf 'GXTE01' | dd of=bad.iso conv=notrunc
+printf '\302\063\237\075' | dd of=bad.iso bs=1 seek=$((0x1c)) conv=notrunc
+EXPECT_BOOT_FAILURE=1 SYSTEM_ZIP=$OUT_DIR/dolphin-sys.zip ... Tools/emulatorjs/boot-test.mjs dolphin bad.iso <out-dir>
+```
+
+Run it against a good disc such as gxtest.dol and it must fail. A base core without the report never reports, so
+it fails too.
 
 ## WebAssembly JIT (CPU core)
 
@@ -257,10 +284,11 @@ and logs a `console.error` line `DOLPHIN_BOOT_FAILED: <message>`.
 A boot that ends inside the core reports as soon as the emu thread has ended
 ("Dolphin could not start this game..."). On web only, a thread still running guest code gets a 30 s deadline
 ("Dolphin did not finish starting this game within 30 seconds."); that thread is detached, not stopped.
-Native builds have no deadline. `boot-test.mjs` still reports "game started" for such a disc; check the flag or screenshot.
+Native builds have no deadline. A plain `boot-test.mjs` run still reports "game started" for such a disc;
+use `EXPECT_BOOT_FAILURE=1` (see [Boot failure regression](#boot-failure-regression)).
 
 RetroArch keeps a core option value only if the core lists it. Any other value in `EJS_defaultOptions` is dropped,
 and the default is used. A release web build leaves Software, Null, async audio and fastmem out of that list.
-So `CORE_OPTIONS` cannot select them on web.
+So `CORE_OPTIONS` cannot select them on web, and the gate above runs Hardware.
 
 Software and Null are listed in `_DEBUG`/`DEBUGFAST` builds. Async audio and fastmem are never listed on web.

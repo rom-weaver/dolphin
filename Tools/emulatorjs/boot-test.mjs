@@ -2,11 +2,17 @@
 // Boots a ROM with a locally built core in headless Chromium through EmulatorJS.
 // Checks that the game-start event fires and the canvas is not blank.
 // usage: boot-test.mjs <core> <rom-file> <out-dir>
+// EXPECT_BOOT_FAILURE=1 (0 or 1) is a regression mode for a disc that cannot boot: it passes only when the
+//      page reports a boot failure (window.EJS_dolphinBootFailure or a DOLPHIN_BOOT_FAILED console line) within
+//      BOOT_FAILURE_WINDOW_MS and still answers afterwards. It fails when the game starts normally or nothing
+//      is reported. The audio, volume, JIT, save, reference, GL error, soak and key checks do not apply, so
+//      setting any of them with it is a usage error.
 // env: EXPECT_AUDIO=1 also requires a running AudioContext and a stream of sample batches,
 //      EJS_DATA_DIR (required), PLAYWRIGHT_DIR (dir containing node_modules/playwright), BOOT_TIMEOUT_MS
 //      SYSTEM_ZIP=<file> served at /system.zip and extracted into the RetroArch system dir
 //      CORE_OPTIONS=key=value,key=value core options set as EJS_defaultOptions
-//        (a Null video option, e.g. dolphin_renderer=Null, skips the blank-screenshot check)
+//        (an option value Null skips the blank-screenshot check only when the core declares Null for that
+//        option, as a debug build does; RetroArch drops undeclared values, so a release build runs Hardware)
 //      RUN_SECONDS=<n> keeps running n seconds after game start (default 0: off). Fails on any page
 //        error (except the Wake Lock denial) or when the frame count does not advance.
 //        Also logs the max lag of a 50 ms timer as a responsiveness diagnostic, and the frames per second.
@@ -139,6 +145,33 @@ if (!Number.isInteger(SAVE_RELOADS) || SAVE_RELOADS < 1) {
   console.error(`usage error: SAVE_RELOADS must be a positive integer, got "${saveReloadsValue}"`);
   process.exit(2);
 }
+const expectBootFailureValue = process.env.EXPECT_BOOT_FAILURE ?? '0';
+if (!['0', '1'].includes(expectBootFailureValue)) {
+  console.error(`usage error: EXPECT_BOOT_FAILURE must be 0 or 1, got "${expectBootFailureValue}"`);
+  process.exit(2);
+}
+const expectBootFailure = expectBootFailureValue === '1';
+if (expectBootFailure) {
+  const conflicts = [
+    ['EXPECT_AUDIO', expectAudio],
+    ['EXPECT_AUDIO_PEAK', expectAudioPeak],
+    ['EXPECT_VOLUME', expectVolume],
+    ['EXPECT_JIT', expectJit],
+    ['EXPECT_SAVE', expectSave],
+    ['SAVE_RELOADS', process.env.SAVE_RELOADS !== undefined],
+    ['REFERENCE_PNG', referencePng !== null],
+    ['FAIL_ON_GL_ERRORS', failOnGlErrors],
+    ['RUN_SECONDS', RUN_SECONDS > 0],
+    ['KEYS', keySequence.length > 0],
+  ].filter(([, isSet]) => isSet).map(([name]) => name);
+  if (conflicts.length) {
+    console.error(`usage error: EXPECT_BOOT_FAILURE=1 cannot be combined with ${conflicts.join(', ')}`);
+    process.exit(2);
+  }
+}
+const BOOT_FAILURE_WINDOW_MS = 45000;
+const BOOT_FAILURE_POLL_MS = 250;
+const BOOT_FAILURE_LINE = /^\[error\] DOLPHIN_BOOT_FAILED: (.*)$/;
 const JIT_WINDOW_MS = 30000;
 const GL_ERROR_PATTERN = /WebGL( warning| error)?:|GL_INVALID|INVALID_/;
 const browserName = process.env.BROWSER ?? 'chromium';
@@ -152,7 +185,6 @@ if (browserName === 'firefox' && (!firefoxExecutable || !existsSync(firefoxExecu
   console.error("usage error: BROWSER=firefox needs FIREFOX_EXECUTABLE=<path to Playwright's firefox binary>");
   process.exit(2);
 }
-const nullVideo = coreOptions.some(([, value]) => value === 'Null');
 const IGNORED_PAGE_ERRORS = [/Wake Lock/i];
 
 // Records each AudioContext and the sample buffers the core creates on it.
@@ -329,6 +361,68 @@ async function blockMeanDifference(browser, pngA, pngB) {
   return difference;
 }
 
+// Maps each option key the core declared to its list of values, read from EmulatorJS's core option list
+// ("key|description; value|value|..." per line). Returns null when the list is unavailable.
+function readDeclaredCoreOptions(page) {
+  return page.evaluate(() => {
+    let text;
+    try {
+      text = window.EJS_emulator.gameManager.getCoreOptions();
+    } catch {
+      return null;
+    }
+    if (typeof text !== 'string') return null;
+    return Object.fromEntries(text.split('\n').filter(Boolean).map((line) => {
+      const [key, values] = line.split('; ');
+      return [key.split('|')[0], (values ?? '').split('|')];
+    }));
+  });
+}
+
+// True when a CORE_OPTIONS entry asks for Null video and the core lists Null for that key.
+// A core that does not list the value never runs it, so the blank check must stay on.
+async function isNullVideoDeclared(page) {
+  const wanted = coreOptions.filter(([, value]) => value === 'Null');
+  if (!wanted.length) return false;
+  const declared = await readDeclaredCoreOptions(page);
+  if (!declared) {
+    console.warn('core option list unavailable: not skipping the blank-screenshot check');
+    return false;
+  }
+  const isDeclared = wanted.some(([key]) => declared[key]?.includes('Null'));
+  if (!isDeclared) console.warn(`the core does not declare Null for ${wanted.map(([key]) => key).join(', ')}: it runs its default, checking the screenshot`);
+  return isDeclared;
+}
+
+// Waits for the boot failure report, then checks the page still answers.
+// The report is the page flag or the console line; each poll of the flag has its own deadline
+// because a frozen page never answers.
+async function checkBootFailure(page) {
+  const readFlag = () => withDeadline(page.evaluate(() => window.EJS_dolphinBootFailure ?? null), CHECK_DEADLINE_MS, 'boot failure flag read').catch(() => null);
+  const consoleMessage = () => consoleLines.map((line) => BOOT_FAILURE_LINE.exec(line)?.[1]).find(Boolean);
+  const deadline = Date.now() + BOOT_FAILURE_WINDOW_MS;
+  let message = consoleMessage() ?? (await readFlag());
+  while (!message && Date.now() < deadline) {
+    await page.waitForTimeout(BOOT_FAILURE_POLL_MS);
+    message = consoleMessage() ?? (await readFlag());
+  }
+  if (!message) {
+    const started = consoleLines.some((line) => line.includes('EJS_onGameStart'));
+    console.error(started
+      ? `boot failure not reported: the game started and no failure was reported within ${BOOT_FAILURE_WINDOW_MS} ms (a disc that boots, or a core without the report)`
+      : `boot failure not reported: no failure report and no game start within ${BOOT_FAILURE_WINDOW_MS} ms (the page may be frozen)`);
+    return false;
+  }
+  console.log(`boot failure reported: ${message}`);
+  try {
+    await withDeadline(page.evaluate(() => 1 + 1), CHECK_DEADLINE_MS, 'page answer check');
+  } catch (error) {
+    console.error(`boot failure reported but the page does not answer afterwards: ${error.message}`);
+    return false;
+  }
+  return true;
+}
+
 // Passes when the context runs, its clock advances, and sample batches keep arriving.
 // `peak` is asserted only with EXPECT_AUDIO_PEAK=1.
 async function checkAudio(page) {
@@ -405,6 +499,7 @@ async function pressKeys(page) {
       await page.waitForTimeout(KEY_GAP_MS);
     }
   }
+  if (keySequence.length) await page.screenshot({ path: join(outDir, 'after-keys.png') });
 }
 
 // Reads the WasmJit counters (instances, modules installed, blocks translated, modules rejected).
@@ -557,6 +652,14 @@ async function checkSave(page) {
   return true;
 }
 
+async function matchesReference(browser, screenshot) {
+  const difference = await blockMeanDifference(browser, screenshot, await readFile(referencePng));
+  console.log(`reference ${referencePng}: block mean difference ${difference?.toFixed(3) ?? 'size mismatch'} (max ${REFERENCE_MAX_DIFF})`);
+  const isMatch = difference !== null && difference <= REFERENCE_MAX_DIFF;
+  if (!isMatch) console.error('screenshot does not match the reference');
+  return isMatch;
+}
+
 // Keeps the page running, then checks errors, frame progress and timer responsiveness.
 async function runSoak(page, pageErrors) {
   await page.evaluate(() => {
@@ -601,6 +704,37 @@ function withDeadline(promise, ms, label) {
     timer = setTimeout(() => reject(new Error(`${label} did not finish in ${ms} ms; the page may be frozen`)), ms);
   });
   return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
+}
+
+// Boots the game, then runs the checks the environment asks for. Returns the exit code.
+async function runGameChecks(page, browser) {
+  await page.waitForFunction(() => window.ejsGameStarted === true, null, { timeout: BOOT_TIMEOUT_MS });
+  console.log(`peak browser RSS until game start ${(peakRssKb / 1024).toFixed(0)} MiB`);
+  await page.waitForTimeout(SETTLE_MS);
+
+  const screenshot = await page.locator('#game canvas').first().screenshot({ path: join(outDir, 'screenshot.png') });
+  const distinctColors = await countDistinctColors(browser, screenshot);
+  console.log(`game started; distinct colors in screenshot: ${distinctColors}`);
+  const canvasSize = await page.evaluate(() => {
+    const canvas = document.querySelector('#game canvas');
+    return `${canvas.width}x${canvas.height} (css ${canvas.clientWidth}x${canvas.clientHeight})`;
+  });
+  console.log(`canvas buffer ${canvasSize}`);
+  const nullVideo = await isNullVideoDeclared(page);
+  let exitCode = distinctColors >= MIN_DISTINCT_COLORS || nullVideo ? 0 : 1;
+  if (exitCode) console.error('screenshot looks blank');
+  await pressKeys(page);
+  if (expectAudio && !(await withDeadline(checkAudio(page), CHECK_DEADLINE_MS, 'audio check'))) exitCode = 1;
+  if (expectVolume && !(await withDeadline(checkVolume(page), CHECK_DEADLINE_MS, 'volume check'))) exitCode = 1;
+  if (expectJit && !(await withDeadline(checkJit(page), JIT_WINDOW_MS + CHECK_DEADLINE_MS, 'JIT check'))) exitCode = 1;
+  if (referencePng && !(await matchesReference(browser, screenshot))) exitCode = 1;
+  if (RUN_SECONDS > 0 && !(await withDeadline(runSoak(page, pageErrors), RUN_SECONDS * 1000 + CHECK_DEADLINE_MS, 'run'))) {
+    exitCode = 1;
+  }
+  if (expectSave && !(await withDeadline(checkSave(page), SAVE_RELOADS * (SAVE_PERSIST_MS + BOOT_TIMEOUT_MS) + CHECK_DEADLINE_MS, 'save check'))) {
+    exitCode = 1;
+  }
+  return exitCode;
 }
 
 await mkdir(outDir, { recursive: true });
@@ -654,38 +788,11 @@ try {
   if (!(await page.evaluate(() => window.crossOriginIsolated))) {
     throw new Error('page is not cross-origin isolated (check the Cross-Origin-Opener-Policy and Cross-Origin-Embedder-Policy headers)');
   }
-  await page.waitForFunction(() => window.ejsGameStarted === true, null, { timeout: BOOT_TIMEOUT_MS });
-  console.log(`peak browser RSS until game start ${(peakRssKb / 1024).toFixed(0)} MiB`);
-  await page.waitForTimeout(SETTLE_MS);
-
-  const screenshot = await page.locator('#game canvas').first().screenshot({ path: join(outDir, 'screenshot.png') });
-  const distinctColors = await countDistinctColors(browser, screenshot);
-  console.log(`game started; distinct colors in screenshot: ${distinctColors}`);
-  const canvasSize = await page.evaluate(() => {
-    const canvas = document.querySelector('#game canvas');
-    return `${canvas.width}x${canvas.height} (css ${canvas.clientWidth}x${canvas.clientHeight})`;
-  });
-  console.log(`canvas buffer ${canvasSize}`);
-  exitCode = distinctColors >= MIN_DISTINCT_COLORS || nullVideo ? 0 : 1;
-  if (exitCode) console.error('screenshot looks blank');
-  await pressKeys(page);
-  if (keySequence.length) await page.screenshot({ path: join(outDir, 'after-keys.png') });
-  if (expectAudio && !(await withDeadline(checkAudio(page), CHECK_DEADLINE_MS, 'audio check'))) exitCode = 1;
-  if (expectVolume && !(await withDeadline(checkVolume(page), CHECK_DEADLINE_MS, 'volume check'))) exitCode = 1;
-  if (expectJit && !(await withDeadline(checkJit(page), JIT_WINDOW_MS + CHECK_DEADLINE_MS, 'JIT check'))) exitCode = 1;
-  if (referencePng) {
-    const difference = await blockMeanDifference(browser, screenshot, await readFile(referencePng));
-    console.log(`reference ${referencePng}: block mean difference ${difference?.toFixed(3) ?? 'size mismatch'} (max ${REFERENCE_MAX_DIFF})`);
-    if (difference === null || difference > REFERENCE_MAX_DIFF) {
-      console.error('screenshot does not match the reference');
-      exitCode = 1;
-    }
-  }
-  if (RUN_SECONDS > 0 && !(await withDeadline(runSoak(page, pageErrors), RUN_SECONDS * 1000 + CHECK_DEADLINE_MS, 'run'))) {
-    exitCode = 1;
-  }
-  if (expectSave && !(await withDeadline(checkSave(page), SAVE_RELOADS * (SAVE_PERSIST_MS + BOOT_TIMEOUT_MS) + CHECK_DEADLINE_MS, 'save check'))) {
-    exitCode = 1;
+  if (expectBootFailure) {
+    exitCode = (await checkBootFailure(page)) ? 0 : 1;
+    await page.screenshot({ path: join(outDir, 'boot-failure.png'), timeout: CHECK_DEADLINE_MS }).catch(() => {});
+  } else {
+    exitCode = await runGameChecks(page, browser);
   }
 } catch (error) {
   exitCode = 1;
