@@ -5,16 +5,21 @@ dolphin_libretro (core, dolphin-thread-wasm.data)
   Dolphin Emulator, GPL-2.0-or-later. Source: this repository (see COPYING at its root).
   The data file also carries the RetroArch/EmulatorJS frontend build: GPL-3.0, as license.txt in
   the archive. The patches applied to it are in Tools/emulatorjs/patches/.
+  It also links the third-party libraries listed in Externals/licenses.md, each under its own licence.
 
 dolphin-sys.zip (dolphin-emu/Sys/)
-  GC/dsp_rom.bin, GC/dsp_coef.bin   Dolphin's free DSP ROM replacement (source: docs/DSP/free_dsp_rom/).
-  GameSettings/, Shaders/           Part of Dolphin. These files carry no per-file licence tag and fall
-                                    under the repository licence in COPYING (most of Dolphin's original
-                                    code is GPL-2.0-or-later), except:
+  GC/dsp_rom.bin, GC/dsp_coef.bin,
+  GameSettings/, Shaders/           Part of Dolphin (the DSP files are its free DSP ROM replacement,
+                                    source: docs/DSP/free_dsp_rom/). These files carry no SPDX licence tag
+                                    and fall under the repository licence in COPYING (most of Dolphin's
+                                    original code is GPL-2.0-or-later), except:
     Shaders/FXAA.glsl               WTFPL version 2, Copyright (C) 2013 mudlord (text in the file).
-    Shaders/integer_scaling.glsl,
+    Shaders/integer_scaling.glsl    Public domain (Themaister), as stated in the file.
     parts of Shaders/default_pre_post_process.glsl
-                                    Public domain (Themaister; Sam Belliveau), as stated in the files.
+                                    Public domain (Themaister; Sam Belliveau; Filippo Tarpini), as stated
+                                    in the file.
+    Shaders/AutoHDR.glsl            Based on PumboAutoHDR (MIT, https://github.com/Filoppi/PumboAutoHDR),
+                                    by the same author, who contributed it to Dolphin.
   codehandler.bin                   MIT, Copyright (c) 2010-2017 Nuke, brkirch, Y.S, Kenobi,
                                     gamemasterplc. Source: docs/codehandler.s. Licence text below.
   GC/font_western.bin,
@@ -22,9 +27,9 @@ dolphin-sys.zip (dolphin-emu/Sys/)
                                     Corporation. Full text: GC/font-licenses.txt in the zip.
   Resources/OSD_Font.ttf            Bitstream Vera (Vera Mono), Copyright (c) 2003 Bitstream, Inc.
                                     Free to use, copy and redistribute with software, but not to sell
-                                    by itself; the names "Bitstream" and "Vera" may not be used for
-                                    derivatives. Full text: Resources/OSD_Font_VeraMono_Copyright.txt
-                                    in the zip.
+                                    by itself; modified versions must be renamed to names without
+                                    "Bitstream" or "Vera". Full text:
+                                    Resources/OSD_Font_VeraMono_Copyright.txt in the zip.
 
 Not shipped: Themes/, flag and platform images, wiitdb-*.txt, triforcetdb-en.txt, totaldb.dsy,
 ApprovedInis.json, Wii/, Load/, Profiles/ and the achievement images.

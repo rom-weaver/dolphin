@@ -62,7 +62,7 @@ writes it into the in-memory file system (MEMFS), so the file is held in browser
 `memfs-own-disc.js` (a core `--pre-js` added by `build-dolphin.sh`) makes MEMFS keep that array for files of
 16 MiB or more instead of copying it with `.slice()`. That saves one full copy.
 
-Peak RSS of the Chromium process tree (0.5 s samples) from page load to game start, with a sparse synthetic
+Peak RSS of the Chromium process tree (0.5 s samples) from browser launch to game start, with a sparse synthetic
 disc (magic at 0x1C, ID GXTE01, Null renderer; such a disc never runs):
 
 | disc | before (spike) | now |
@@ -109,8 +109,9 @@ Writes `screenshot.png` and `console.log` to `<out-dir>`.
 Exits non-zero if the game-start event does not fire or the screenshot is blank.
 `EXPECT_AUDIO=1` also checks the audio path (running context, clock advancing, sample batches arriving).
 `EXPECT_VOLUME=1` checks that EmulatorJS's volume and mute drive the core's audio gain node
-(`Module.AL.currentCtx.sources[0].gain`): the start value equals EmulatorJS's volume, then volume 0, 0.5 and mute
-read back 0, 0.5 and 0. `EXPECT_AUDIO_PEAK=1` (with `EXPECT_AUDIO=1`) also requires a nonzero sample peak, so the
+(`Module.AL.currentCtx.sources[0].gain`): the start value equals EmulatorJS's volume (0 when it starts muted),
+then volume 0, 0.5 and mute read back 0, 0.5 and 0, and the core's buffer sources connect to that gain (reported
+as unverified, not failed, when no audio buffers were queued). `EXPECT_AUDIO_PEAK=1` (with `EXPECT_AUDIO=1`) also requires a nonzero sample peak, so the
 title must make sound; gxtest is silent. `KEYS=wait=2000,ArrowDown,z` presses keys after game start
 (EmulatorJS maps Enter to Start, arrows to the D-pad, `z` to A and `x` to B).
 The run ends with `peak browser RSS`, the process tree sampled every 0.5 s (also printed at game start).
