@@ -1,0 +1,98 @@
+#!/usr/bin/env node
+// Boots a ROM with a locally built core in headless Chromium through EmulatorJS and
+// checks that the game-start event fires and the canvas is not blank.
+// usage: boot-test.mjs <core> <rom-file> <out-dir>
+// env: EJS_DATA_DIR (required), PLAYWRIGHT_DIR (dir containing node_modules/playwright), BOOT_TIMEOUT_MS
+import { spawn } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { dirname, basename, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const [core, romFile, outDir] = process.argv.slice(2);
+if (!core || !romFile || !outDir) {
+  console.error('usage: boot-test.mjs <core> <rom-file> <out-dir>');
+  process.exit(2);
+}
+const playwrightDir = process.env.PLAYWRIGHT_DIR;
+if (!playwrightDir) {
+  console.error('error: set PLAYWRIGHT_DIR to a directory whose node_modules contains playwright');
+  process.exit(2);
+}
+const BOOT_TIMEOUT_MS = Number(process.env.BOOT_TIMEOUT_MS ?? 120000);
+const MIN_DISTINCT_COLORS = 2;
+const SETTLE_MS = 3000;
+
+const { chromium } = createRequire(join(resolve(playwrightDir), 'package.json'))('playwright');
+const serveScript = join(dirname(fileURLToPath(import.meta.url)), 'serve.mjs');
+
+function startServer(romDir) {
+  const child = spawn(process.execPath, [serveScript, '--port', '0', '--rom-dir', romDir], {
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  const ready = new Promise((resolveUrl, reject) => {
+    child.once('exit', (code) => reject(new Error(`serve.mjs exited with ${code}`)));
+    child.stdout.on('data', (chunk) => {
+      const match = /listening on (\S+)/.exec(chunk.toString());
+      if (match) resolveUrl(match[1]);
+    });
+  });
+  return { child, ready };
+}
+
+// Counts distinct colors in a PNG by decoding it in a scratch page.
+async function countDistinctColors(browser, png) {
+  const page = await browser.newPage();
+  const count = await page.evaluate(async (base64) => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${base64}`;
+    await image.decode();
+    const canvas = new OffscreenCanvas(image.width, image.height);
+    const context = canvas.getContext('2d');
+    context.drawImage(image, 0, 0);
+    const { data } = context.getImageData(0, 0, image.width, image.height);
+    const colors = new Set();
+    for (let i = 0; i < data.length; i += 4) colors.add((data[i] << 16) | (data[i + 1] << 8) | data[i + 2]);
+    return colors.size;
+  }, png.toString('base64'));
+  await page.close();
+  return count;
+}
+
+await mkdir(outDir, { recursive: true });
+const server = startServer(dirname(resolve(romFile)));
+const consoleLines = [];
+let browser;
+let exitCode = 1;
+try {
+  const baseUrl = await server.ready;
+  browser = await chromium.launch({
+    headless: true,
+    args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--autoplay-policy=no-user-gesture-required'],
+  });
+  const page = await browser.newPage({ viewport: { width: 1024, height: 768 } });
+  page.on('console', (message) => consoleLines.push(`[${message.type()}] ${message.text()}`));
+  page.on('pageerror', (error) => consoleLines.push(`[pageerror] ${error.stack ?? error.message}`));
+  page.on('requestfailed', (request) => consoleLines.push(`[requestfailed] ${request.url()}`));
+
+  const romUrl = `/roms/${encodeURIComponent(basename(romFile))}`;
+  await page.goto(`${baseUrl}/?core=${encodeURIComponent(core)}&rom=${encodeURIComponent(romUrl)}`);
+  await page.waitForFunction(() => window.crossOriginIsolated === true, null, { timeout: 5000 });
+  await page.waitForFunction(() => window.ejsGameStarted === true, null, { timeout: BOOT_TIMEOUT_MS });
+  await page.waitForTimeout(SETTLE_MS);
+
+  const screenshot = await page.locator('#game canvas').first().screenshot({ path: join(outDir, 'screenshot.png') });
+  const distinctColors = await countDistinctColors(browser, screenshot);
+  console.log(`game started; distinct colors in screenshot: ${distinctColors}`);
+  exitCode = distinctColors >= MIN_DISTINCT_COLORS ? 0 : 1;
+  if (exitCode) console.error('screenshot looks blank');
+} catch (error) {
+  console.error(`boot failed: ${error.message}`);
+  await browser?.contexts()[0]?.pages()[0]?.screenshot({ path: join(outDir, 'failure.png') }).catch(() => {});
+} finally {
+  await writeFile(join(outDir, 'console.log'), `${consoleLines.join('\n')}\n`);
+  await browser?.close();
+  server.child.removeAllListeners('exit');
+  server.child.kill();
+}
+process.exit(exitCode);
