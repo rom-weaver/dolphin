@@ -172,3 +172,5 @@ Audio driver and its limits: see [AUDIO.md](AUDIO.md).
 A disc that cannot boot (corrupt or zeroed apploader) ends with an OSD message ("Dolphin could not start this game")
 and a RetroArch SHUTDOWN, about 10 s after start, instead of freezing the tab.
 `boot-test.mjs` still reports "game started" for such a disc, so check the core log or the screenshot (RetroArch menu).
+Core options hidden from the web list (Software and Null renderer, async audio, fastmem) still work through `EJS_defaultOptions`;
+async audio is forced to the per-frame method on web.

@@ -86,6 +86,11 @@ void Reset()
 {
   g_use_call_back_audio = Libretro::Options::GetCached<int>(Libretro::Options::audio::CALL_BACK_AUDIO,
     CallBackMode::SYNC_PER_FRAME);
+#ifdef __EMSCRIPTEN__
+  // The async callback stalls startup in the browser; a value forced by the frontend maps to sync.
+  if (g_use_call_back_audio == CallBackMode::ASYNC_CALLBACK)
+    g_use_call_back_audio = CallBackMode::SYNC_PER_FRAME;
+#endif
   g_audio_state_cb = false;
   ClearQueue();
 }

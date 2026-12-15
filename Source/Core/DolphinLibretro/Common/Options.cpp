@@ -224,6 +224,7 @@ static struct retro_core_option_v2_definition option_defs[] = {
 //    "enabled"
 //#endif
   },
+#ifndef __EMSCRIPTEN__  // forced off in the browser (Boot.cpp)
   {
     Libretro::Options::core::FASTMEM,
     "Core > Fastmem",
@@ -252,6 +253,7 @@ static struct retro_core_option_v2_definition option_defs[] = {
     },
     "enabled"
   },
+#endif
   {
     Libretro::Options::core::MAIN_ACCURATE_CPU_CACHE,
     "Core > Accurate CPU cache",
@@ -617,7 +619,9 @@ static struct retro_core_option_v2_definition option_defs[] = {
     {
       { "0", "Sync - Dolphin will push samples" },
       { "1",  "Sync - Per Frame using target refresh rate" },
+#ifndef __EMSCRIPTEN__  // stalls startup in the browser frontend
       { "2",  "Async - driven by callbacks using refresh rate and audio buffer status" },
+#endif
       { nullptr, nullptr }
     },
     "1"
@@ -874,7 +878,9 @@ static struct retro_core_option_v2_definition option_defs[] = {
     CATEGORY_GFX_SETTINGS,
     {
       { "Hardware", "Hardware" },
-  #if defined(_DEBUG) || defined(DEBUGFAST) || defined(__EMSCRIPTEN__)
+  // Not in the browser list: Software runs on the main thread and starves the page. The boot test
+  // still selects it through EJS_defaultOptions, which bypasses this list.
+  #if defined(_DEBUG) || defined(DEBUGFAST)
       { "Software", "Software Renderer" },
       { "Null",     "Null Renderer" },
   #endif
