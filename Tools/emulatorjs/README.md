@@ -162,14 +162,13 @@ The smoke prints these counts and fails when the JIT translates no block or reje
 
 ## Memory card
 
-Slot A is a 2 MiB (251-block) card held in a static buffer in the core (`LibretroMemoryCard`).
+In the web build, slot A is a 2 MiB (251-block) card held in a static buffer in the core (`LibretroMemoryCard`).
 The core exposes the buffer as `RETRO_MEMORY_SAVE_RAM`, so EmulatorJS stores it as `<game>.srm` in its IndexedDB-backed
-`/data/saves` and loads it before the game runs. Native libretro builds behave the same way.
+`/data/saves` and loads it before the game runs. Native libretro builds keep the stock card files and report no save RAM.
 The core creates the card when emulation starts, after the frontend has loaded the `.srm`.
 It formats the buffer (SJIS for NTSC-J discs, ANSI otherwise) only when the buffer holds no card at all (all 0x00 or all 0xFF).
 Any other content is kept as-is, even with a damaged header, so a bad checksum never erases the saves on it; games report the damaged card themselves.
 Slot B keeps the stock memory card behavior.
-A frontend that loads another game without reloading the core and has no `.srm` for it keeps the previous card.
 
 `EXPECT_SAVE=1` (0 or 1) makes `boot-test.mjs` read the save through `EJS_emulator.gameManager.getSaveFile()`,
 require 2 MiB with valid header checksums, wait until EmulatorJS has written the save to IndexedDB, dispatch `beforeunload` so EmulatorJS's own exit handler runs,

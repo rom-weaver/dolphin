@@ -36,9 +36,9 @@ bool IsInBounds(u32 address, s32 length)
 // content is a card, even a damaged one, and is kept as-is so no saves on it are erased.
 bool HasNoCard()
 {
-  const auto is_byte = [](u8 byte) { return [byte](u8 value) { return value == byte; }; };
-  return std::ranges::all_of(s_card_data, is_byte(0x00)) ||
-         std::ranges::all_of(s_card_data, is_byte(0xFF));
+  const u8 first = s_card_data.front();
+  return (first == 0x00 || first == 0xFF) &&
+         std::ranges::all_of(s_card_data, [first](u8 value) { return value == first; });
 }
 
 void FormatCard(bool shift_jis)
