@@ -50,6 +50,7 @@
 #include "DolphinLibretro/LibretroMemoryCard.h"
 #endif
 #include "DolphinLibretro/Video.h"
+#include "DolphinLibretro/VideoContexts/GLContextLR.h"
 #include "DolphinLibretro/VR.h"
 #include "VideoBackends/OGL/OGLTexture.h"
 #include "VideoBackends/OGL/OGLGfx.h"
@@ -339,6 +340,14 @@ void retro_run(void)
 {
   if (s_boot_failed)
     return;
+
+  // On return, the frontend gets the GL state of the last Swap for its redraws between calls.
+  class FrontendGLState final
+  {
+  public:
+    FrontendGLState() { GLContextLR::FromFrontend(); }
+    ~FrontendGLState() { GLContextLR::ToFrontend(); }
+  } frontend_gl_state;
 
   Libretro::Input::InitSensors();
   Libretro::Options::CheckForUpdatedVariables();

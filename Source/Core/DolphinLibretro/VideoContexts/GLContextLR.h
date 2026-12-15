@@ -21,6 +21,12 @@ public:
   // EGL/GLX, sharing with whatever frontend context is current on the calling thread.
   std::unique_ptr<GLContext> CreateSharedContext() override;
 
+  // The frontend redraws the last frame between retro_run calls, and Dolphin's GL state blackens
+  // that draw. ToFrontend() applies the state seen at the last Swap; FromFrontend() restores
+  // Dolphin's.
+  static void ToFrontend();
+  static void FromFrontend();
+
 private:
   bool m_initialized = false;
 };

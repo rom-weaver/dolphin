@@ -39,6 +39,9 @@
 //        (Module.AL.currentCtx.sources[0].gain). It checks the start value, volume 0, volume 0.5, and mute.
 //        Routing is checked only if the core connects buffer sources: then it also fails unless their
 //        audio reaches the output through that gain. With no buffer sources, routing is reported as unverified.
+//      The game run also checks RetroArch's screenshot readback (gameManager.screenshot()). It makes up to
+//      READBACK_ATTEMPTS calls, READBACK_GAP_MS apart, and passes on the first picture that is not blank or clipped.
+//      Then the canvas must still show a picture. A Null video core (CORE_OPTIONS, see above) skips it.
 //      BROWSER=chromium|firefox (default chromium). Firefox needs a display and software GL:
 //        LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a ... ; FIREFOX_EXECUTABLE=<path to firefox> (required)
 import { execFileSync, spawn } from 'node:child_process';
@@ -166,6 +169,12 @@ if (browserName === 'firefox' && (!firefoxExecutable || !existsSync(firefoxExecu
   console.error("usage error: BROWSER=firefox needs FIREFOX_EXECUTABLE=<path to Playwright's firefox binary>");
   process.exit(2);
 }
+const READBACK_ATTEMPTS = 3;
+const READBACK_GAP_MS = 2000;
+// Share of the canvas capture's non-black extent, across and down, that a readback must reach.
+const READBACK_MIN_EXTENT = 0.9;
+// Pixels whose R+G+B sum is at or below this are dark noise, not picture.
+const NON_BLACK_SUM = 24;
 const IGNORED_PAGE_ERRORS = [/Wake Lock/i];
 
 // Records each AudioContext and the sample buffers the core creates on it.
@@ -296,6 +305,43 @@ async function countDistinctColors(browser, png) {
   }, png.toString('base64'));
   await page.close();
   return count;
+}
+
+// Size of a PNG and the extent of its non-black pixels, as fractions of the width and height.
+async function pictureExtent(browser, png, nonBlackSum) {
+  const page = await browser.newPage();
+  const result = await page.evaluate(async ([base64, threshold]) => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${base64}`;
+    await image.decode();
+    const canvas = new OffscreenCanvas(image.width, image.height);
+    const context = canvas.getContext('2d');
+    context.drawImage(image, 0, 0);
+    const { data } = context.getImageData(0, 0, image.width, image.height);
+    let minX = image.width;
+    let minY = image.height;
+    let maxX = -1;
+    let maxY = -1;
+    for (let y = 0; y < image.height; y++) {
+      for (let x = 0; x < image.width; x++) {
+        const offset = (y * image.width + x) * 4;
+        if (data[offset] + data[offset + 1] + data[offset + 2] <= threshold) continue;
+        minX = Math.min(minX, x);
+        maxX = Math.max(maxX, x);
+        minY = Math.min(minY, y);
+        maxY = Math.max(maxY, y);
+      }
+    }
+    if (maxX < 0) return { width: image.width, height: image.height, across: null, down: null };
+    return {
+      width: image.width,
+      height: image.height,
+      across: (maxX - minX + 1) / image.width,
+      down: (maxY - minY + 1) / image.height,
+    };
+  }, [png.toString('base64'), nonBlackSum]);
+  await page.close();
+  return result;
 }
 
 // Mean absolute R, G, B difference (0-255) of the block averages of two PNGs.
@@ -660,6 +706,56 @@ async function checkSave(page) {
   return true;
 }
 
+const describeExtent = (extent) =>
+  `${extent.width}x${extent.height}, ${extent.across === null ? 'all black' : `non-black extent ${extent.across.toFixed(2)} x ${extent.down.toFixed(2)}`}`;
+
+// RetroArch's readback redraws the cached frame outside retro_run. GL state that Dolphin leaks into that
+// draw shows up here as a black or clipped picture, or a canvas left black.
+async function checkScreenshotReadback(page, browser, canvasShot) {
+  const reference = await pictureExtent(browser, canvasShot, NON_BLACK_SUM);
+  console.log(`readback reference (canvas capture): ${describeExtent(reference)}`);
+  if (reference.across === null) {
+    console.error('screenshot readback check: the canvas capture is black, nothing to compare with');
+    return false;
+  }
+  let problem = 'no readback taken';
+  for (let attempt = 1; attempt <= READBACK_ATTEMPTS; attempt += 1) {
+    if (attempt > 1) await page.waitForTimeout(READBACK_GAP_MS);
+    const base64 = await withDeadline(page.evaluate(async () => {
+      const data = await window.EJS_emulator.gameManager.screenshot();
+      if (!data?.length) return null;
+      let binary = '';
+      for (let i = 0; i < data.length; i += 0x8000) binary += String.fromCharCode(...data.subarray(i, i + 0x8000));
+      return btoa(binary);
+    }), CHECK_DEADLINE_MS, 'screenshot readback');
+    if (base64 === null) {
+      problem = 'screenshot() returned no data';
+      console.log(`readback ${attempt}/${READBACK_ATTEMPTS}: ${problem}`);
+      continue;
+    }
+    const extent = await pictureExtent(browser, Buffer.from(base64, 'base64'), NON_BLACK_SUM);
+    console.log(`readback ${attempt}/${READBACK_ATTEMPTS}: ${describeExtent(extent)}`);
+    if (extent.across === null) problem = 'blank (all black)';
+    else if (extent.across < reference.across * READBACK_MIN_EXTENT || extent.down < reference.down * READBACK_MIN_EXTENT) {
+      problem = `clipped (extent ${extent.across.toFixed(2)} x ${extent.down.toFixed(2)} against the canvas's ${reference.across.toFixed(2)} x ${reference.down.toFixed(2)})`;
+    } else {
+      problem = null;
+      break;
+    }
+  }
+  if (problem) {
+    console.error(`screenshot readback check failed: no readback in ${READBACK_ATTEMPTS} attempts was a full picture, last was ${problem}`);
+    return false;
+  }
+  const after = await pictureExtent(browser, await page.locator('#game canvas').first().screenshot(), NON_BLACK_SUM);
+  console.log(`canvas after readback: ${describeExtent(after)}`);
+  if (after.across === null) {
+    console.error('screenshot readback check failed: the canvas is black after the readback');
+    return false;
+  }
+  return true;
+}
+
 async function matchesReference(browser, screenshot) {
   const difference = await blockMeanDifference(browser, screenshot, await readFile(referencePng));
   console.log(`reference ${referencePng}: block mean difference ${difference?.toFixed(3) ?? 'size mismatch'} (max ${REFERENCE_MAX_DIFF})`);
@@ -747,6 +843,7 @@ async function runGameChecks(page, browser) {
     [expectJit, () => withDeadline(checkJit(page), JIT_WINDOW_MS + CHECK_DEADLINE_MS, 'JIT check')],
     [referencePng, () => matchesReference(browser, screenshot)],
     [RUN_SECONDS > 0, () => withDeadline(runSoak(page), RUN_SECONDS * 1000 + CHECK_DEADLINE_MS, 'run')],
+    [!nullVideo, () => withDeadline(checkScreenshotReadback(page, browser, screenshot), READBACK_ATTEMPTS * (READBACK_GAP_MS + CHECK_DEADLINE_MS) + CHECK_DEADLINE_MS, 'screenshot readback check')],
     [expectSave, () => checkSaveAndErrors(page)],
   ];
   for (const [isWanted, run] of checks) {
