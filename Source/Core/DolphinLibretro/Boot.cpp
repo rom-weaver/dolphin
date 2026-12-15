@@ -218,6 +218,18 @@ static void BringUpContextlessBackend()
 }
 #endif
 
+// EmulatorJS extracts the Sys zip into its own folder, which the frontend may not report.
+static std::string WebSysDirOr(std::string sys_dir)
+{
+#ifdef __EMSCRIPTEN__
+  constexpr const char* WEB_SYS_DIR = "/home/web_user/retroarch/system/dolphin-emu/Sys";
+  if (!File::Exists(sys_dir + DIR_SEP GECKO_CODE_HANDLER) &&
+      File::Exists(std::string(WEB_SYS_DIR) + DIR_SEP GECKO_CODE_HANDLER))
+    sys_dir = WEB_SYS_DIR;
+#endif
+  return sys_dir;
+}
+
 bool retro_load_game(const struct retro_game_info* game)
 {
   Libretro::ResetDiskControlState();
@@ -299,6 +311,8 @@ bool retro_load_game(const struct retro_game_info* game)
     sys_dir = std::string(save_dir) + DIR_SEP "Sys";
   else
     sys_dir = "dolphin-emu" DIR_SEP "Sys";
+
+  sys_dir = WebSysDirOr(sys_dir);
 
 #ifdef ANDROID
   static bool sysdir_set = false;
@@ -907,6 +921,20 @@ void retro_unload_game(void)
 #endif
 
     Core::Shutdown(system);
+  }
+  else if (Core::s_emu_thread.joinable())
+  {
+    // The boot failed: the emu thread already ended, so joining is safe. One that is still stuck
+    // is detached instead, since joining it would hang the frontend.
+    if (Core::IsUninitialized(system))
+    {
+      Core::s_emu_thread.join();
+      INFO_LOG_FMT(BOOT, "Failed boot: emu thread joined");
+    }
+    else
+    {
+      Core::s_emu_thread.detach();
+    }
   }
 
   if (!g_context_status.IsDestroyed() && g_video_backend)

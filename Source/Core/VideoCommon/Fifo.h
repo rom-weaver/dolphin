@@ -93,6 +93,9 @@ private:
 #ifdef __LIBRETRO__
   // Set by StopGpuLoop(), so that a stop requested before RunGpuLoop() got going still ends it.
   std::atomic<bool> m_stop_gpu_loop_requested{false};
+  // Whether the frontend thread has run the GPU loop since Init(). If not, nothing
+  // finishes the loop, so a flush from the emu thread never returns.
+  std::atomic<bool> m_gpu_loop_ran{false};
 #endif
 
   Common::Flag m_emu_running_state;

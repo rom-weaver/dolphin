@@ -1,10 +1,15 @@
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <libretro.h>
 #include <string>
 #include <thread>
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 
 #include <fstream>
 #include <vector>
@@ -39,6 +44,7 @@
 #include "Core/System.h"
 #include "DolphinLibretro/Audio.h"
 #include "DolphinLibretro/Input.h"
+#include "DolphinLibretro/Log.h"
 #include "DolphinLibretro/Common/Options.h"
 #include "DolphinLibretro/Video.h"
 #include "DolphinLibretro/VR.h"
@@ -161,9 +167,14 @@ void retro_init(void)
     &Libretro::msg_interface_version);
 }
 
+// A failed boot leaves the emu thread gone and the core Uninitialized, so waits must end then.
+// Web waits also time out so the tab returns; native builds have no deadline.
+static bool s_boot_failed = false;
+
 void retro_deinit(void)
 {
   Libretro::g_emuthread_launched = false;
+  s_boot_failed = false;
   Libretro::Audio::ClearQueue();
 #ifdef PERF_TEST
   perf_cb.perf_log();
@@ -245,8 +256,107 @@ void retro_reset(void)
   Core::System::GetInstance().GetProcessorInterface().ResetButton_Tap();
 }
 
+#ifdef __EMSCRIPTEN__
+// The web build accepts GameCube formats only.
+static constexpr const char* BOOT_ENDED_MESSAGE =
+    "Dolphin could not start this game. The disc image may be damaged or not a GameCube game; "
+    "the log has details.";
+static constexpr const char* BOOT_DEADLINE_MESSAGE =
+    "Dolphin did not finish starting this game within 30 seconds.";
+#else
+static constexpr const char* BOOT_ENDED_MESSAGE =
+    "Dolphin could not start this game; the log has details.";
+#endif
+
+// On web, SHUTDOWN clears the frontend queue, so the message goes to EmulatorJS's own display.
+// EJS_dolphinBootFailure and the "DOLPHIN_BOOT_FAILED" console line tell the page.
+static void ShowBootFailureOnPage([[maybe_unused]] const char* reason)
+{
+#ifdef __EMSCRIPTEN__
+  MAIN_THREAD_EM_ASM(
+      {
+        const message = UTF8ToString($0);
+        window.EJS_dolphinBootFailure = message;
+        console.error('DOLPHIN_BOOT_FAILED: ' + message);
+        const emulator = window.EJS_emulator;
+        if (!emulator || !emulator.displayMessage)
+          return;
+        emulator.displayMessage(message, 60000);
+        emulator.msgElem.style.background = 'rgba(0, 0, 0, 0.85)';
+      },
+      reason);
+#endif
+}
+
+static void FailBoot(const char* reason)
+{
+  s_boot_failed = true;
+  ERROR_LOG_FMT(BOOT, "{}", reason);
+  Libretro::Log::DoLogFrontEnd(RETRO_LOG_ERROR, reason, 8000);
+  ShowBootFailureOnPage(reason);
+  Libretro::environ_cb(RETRO_ENVIRONMENT_SHUTDOWN, nullptr);
+}
+
+// Waits for the emu thread and returns false if the boot ends first. Only on web, a stuck wait
+// times out after 30 seconds, since it would freeze the tab.
+static bool WaitOrFailBoot(Core::System& system, const std::function<bool()>& done)
+{
+#ifdef __EMSCRIPTEN__
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+#endif
+  while (!done())
+  {
+    if (Core::IsUninitialized(system))
+    {
+      FailBoot(BOOT_ENDED_MESSAGE);
+      return false;
+    }
+#ifdef __EMSCRIPTEN__
+    if (std::chrono::steady_clock::now() > deadline)
+    {
+      FailBoot(BOOT_DEADLINE_MESSAGE);
+      return false;
+    }
+#endif
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  return true;
+}
+
+// Expose GameCube and Wii memory maps to libretro
+static void ExposeMemoryMaps(Core::System& system)
+{
+  auto& memory = system.GetMemory();
+  struct retro_memory_descriptor descs[2] = {};
+  unsigned num_descs = 0;
+
+  descs[num_descs].ptr = memory.GetRAM();
+  descs[num_descs].start = 0x80000000;
+  descs[num_descs].len = memory.GetRamSizeReal();
+  descs[num_descs].flags = RETRO_MEMDESC_BIGENDIAN | RETRO_MEMORY_SYSTEM_RAM;
+  descs[num_descs].addrspace = "MEM1";
+
+  num_descs++;
+
+  if (system.IsWii())
+  {
+    descs[num_descs].ptr = memory.GetEXRAM();
+    descs[num_descs].start = 0x90000000;
+    descs[num_descs].len = memory.GetExRamSizeReal();
+    descs[num_descs].flags = RETRO_MEMDESC_BIGENDIAN | RETRO_MEMORY_SYSTEM_RAM;
+    descs[num_descs].addrspace = "MEM2";
+    num_descs++;
+  }
+
+  struct retro_memory_map mmap = {descs, num_descs};
+  Libretro::environ_cb(RETRO_ENVIRONMENT_SET_MEMORY_MAPS, &mmap);
+}
+
 void retro_run(void)
 {
+  if (s_boot_failed)
+    return;
+
   Libretro::Input::InitSensors();
   Libretro::Options::CheckForUpdatedVariables();
   Libretro::FrameTiming::CheckForFastForwarding();
@@ -294,8 +404,8 @@ void retro_run(void)
 
       // Wait until CPU thread has reached Run()
       auto& cpu_manager = system.GetCPU();
-      while (!cpu_manager.HasCPURunStateBeenReached())
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      if (!WaitOrFailBoot(system, [&] { return cpu_manager.HasCPURunStateBeenReached(); }))
+        return;
     }
     else
       Core::EmuThread(system, std::move(Core::g_boot_params), wsi);
@@ -313,39 +423,13 @@ void retro_run(void)
       g_gfx = std::make_unique<Libretro::Video::NullGfx>();
     }
 
-    while (!Core::IsRunningOrStarting(system))
-      Common::SleepCurrentThread(100);
+    if (!WaitOrFailBoot(system, [&] { return Core::IsRunningOrStarting(system); }))
+      return;
 
     Libretro::g_core_refresh_rate = system.GetVideoInterface().GetTargetRefreshRate();
     Libretro::s_refresh_rate_settled = false;
 
-    // Expose GameCube and Wii memory maps to libretro
-    {
-      auto& memory = system.GetMemory();
-      struct retro_memory_descriptor descs[2] = {};
-      unsigned num_descs = 0;
-
-      descs[num_descs].ptr = memory.GetRAM();
-      descs[num_descs].start = 0x80000000;
-      descs[num_descs].len = memory.GetRamSizeReal();
-      descs[num_descs].flags = RETRO_MEMDESC_BIGENDIAN | RETRO_MEMORY_SYSTEM_RAM;
-      descs[num_descs].addrspace = "MEM1";
-
-      num_descs++;
-
-      if (system.IsWii())
-      {
-        descs[num_descs].ptr = memory.GetEXRAM();
-        descs[num_descs].start = 0x90000000;
-        descs[num_descs].len = memory.GetExRamSizeReal();
-        descs[num_descs].flags = RETRO_MEMDESC_BIGENDIAN | RETRO_MEMORY_SYSTEM_RAM;
-        descs[num_descs].addrspace = "MEM2";
-        num_descs++;
-      }
-
-      struct retro_memory_map mmap = {descs, num_descs};
-      Libretro::environ_cb(RETRO_ENVIRONMENT_SET_MEMORY_MAPS, &mmap);
-    }
+    ExposeMemoryMaps(system);
   }
 
   if(!Libretro::g_emuthread_launched)

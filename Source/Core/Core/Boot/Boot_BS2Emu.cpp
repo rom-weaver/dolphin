@@ -55,6 +55,22 @@ void PresetTimeBaseTicks(Core::System& system, const Core::CPUThreadGuard& guard
 
   PowerPC::MMU::HostWrite<u64>(guard, time_base_ticks, 0x800030D8);
 }
+
+// The apploader must end inside the 24 MiB of GameCube RAM. Its entry must lie in the apploader
+// image, or be 0 and checked later.
+bool IsApploaderHeaderValid(bool is_wii, u32 entry, u32 size, u32 trailer)
+{
+  constexpr u32 APPLOADER_BASE = 0x81200000;
+  constexpr u32 APPLOADER_END = 0x81800000;
+  constexpr u32 MAX_SIZE = APPLOADER_END - APPLOADER_BASE;
+  if (entry == UINT32_MAX || size + trailer == UINT32_MAX)
+    return false;
+  if (is_wii)
+    return true;
+  if (size > MAX_SIZE || trailer > MAX_SIZE - size)
+    return false;
+  return entry == 0 || (entry >= APPLOADER_BASE && entry < APPLOADER_END);
+}
 }  // Anonymous namespace
 
 void CBoot::RunFunction(Core::System& system, u32 address)
@@ -150,9 +166,9 @@ bool CBoot::RunApploader(Core::System& system, const Core::CPUThreadGuard& guard
   const std::optional<u32> entry = volume.ReadSwapped<u32>(offset + 0x10, partition);
   const std::optional<u32> size = volume.ReadSwapped<u32>(offset + 0x14, partition);
   const std::optional<u32> trailer = volume.ReadSwapped<u32>(offset + 0x18, partition);
-  if (!entry || !size || !trailer || *entry == UINT32_MAX || *size + *trailer == UINT32_MAX)
+  if (!entry || !size || !trailer || !IsApploaderHeaderValid(is_wii, *entry, *size, *trailer))
   {
-    INFO_LOG_FMT(BOOT, "Invalid apploader. Your disc image is probably corrupted.");
+    ERROR_LOG_FMT(BOOT, "Invalid apploader. Your disc image is probably corrupted.");
     return false;
   }
   DVDRead(system, volume, offset + 0x20, 0x01200000, *size + *trailer, partition);
@@ -177,6 +193,13 @@ bool CBoot::RunApploader(Core::System& system, const Core::CPUThreadGuard& guard
   const u32 iAppLoaderInit = mmu.Read<u32>(iAppLoaderFuncAddr + 0);
   const u32 iAppLoaderMain = mmu.Read<u32>(iAppLoaderFuncAddr + 4);
   const u32 iAppLoaderClose = mmu.Read<u32>(iAppLoaderFuncAddr + 8);
+  if (iAppLoaderInit == 0 || iAppLoaderMain == 0 || iAppLoaderClose == 0)
+  {
+    // A zeroed or unreadable apploader never fills these in, so the copy loop never ends.
+    ERROR_LOG_FMT(BOOT, "Invalid apploader: entry {:08x} returned no functions.", *entry);
+    branch_watch.SetRecordingActive(guard, resume_branch_watch);
+    return false;
+  }
 
   // iAppLoaderInit
   DEBUG_LOG_FMT(BOOT, "Call iAppLoaderInit");
@@ -200,8 +223,17 @@ bool CBoot::RunApploader(Core::System& system, const Core::CPUThreadGuard& guard
   // Typical behaviour is doing it once for each section defined in the DOL header. Some unlicensed
   // titles don't have a properly constructed DOL and maintain a table of these values in apploader.
   // iAppLoaderMain returns 0 when there are no more sections to copy.
+  constexpr u32 MAX_APPLOADER_COPIES = 0x10000;
+  u32 copies = 0;
   while (ppc_state.gpr[3] != 0x00)
   {
+    if (++copies > MAX_APPLOADER_COPIES)
+    {
+      ERROR_LOG_FMT(BOOT, "Apploader did not finish after {} copies.", MAX_APPLOADER_COPIES);
+      HLE::UnPatch(system, "AppLoaderReport");
+      branch_watch.SetRecordingActive(guard, resume_branch_watch);
+      return false;
+    }
     const u32 ram_address = mmu.Read<u32>(0x81300004);
     const u32 length = mmu.Read<u32>(0x81300008);
     const u32 dvd_offset = mmu.Read<u32>(0x8130000c) << (is_wii ? 2 : 0);
