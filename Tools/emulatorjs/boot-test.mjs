@@ -4,7 +4,7 @@
 // usage: boot-test.mjs <core> <rom-file> <out-dir>
 // EXPECT_BOOT_FAILURE=1 (0 or 1) is a regression mode for a disc that cannot boot: it passes only when the
 //      page reports a boot failure (window.EJS_dolphinBootFailure or a DOLPHIN_BOOT_FAILED console line) within
-//      BOOT_FAILURE_WINDOW_MS and still answers afterwards. It fails when the game starts normally or nothing
+//      BOOT_FAILURE_WINDOW_MS of the game-start event, shows the same text in EmulatorJS's on-page message, and still answers afterwards. It fails when the game starts normally or nothing
 //      is reported. The audio, volume, JIT, save, reference, GL error, soak and key checks do not apply, so
 //      setting any of them with it is a usage error.
 // env: EXPECT_AUDIO=1 also requires a running AudioContext and a stream of sample batches,
@@ -74,7 +74,15 @@ const MIN_DISTINCT_COLORS = 2;
 const SETTLE_MS = 3000;
 const AUDIO_WINDOW_MS = 2500;
 const MIN_AUDIO_ADVANCE_SEC = 1.5;
-const expectAudio = process.env.EXPECT_AUDIO === '1';
+const envFlag = (name) => {
+  const value = process.env[name] ?? '0';
+  if (!['0', '1'].includes(value)) {
+    console.error(`usage error: ${name} must be 0 or 1, got "${value}"`);
+    process.exit(2);
+  }
+  return value === '1';
+};
+const expectAudio = envFlag('EXPECT_AUDIO');
 const RUN_SECONDS = Number(process.env.RUN_SECONDS ?? 0);
 if (!Number.isFinite(RUN_SECONDS) || RUN_SECONDS < 0) {
   console.error(`usage error: RUN_SECONDS must be a non-negative number, got "${process.env.RUN_SECONDS}"`);
@@ -106,51 +114,21 @@ if (!Number.isFinite(REFERENCE_MAX_DIFF) || REFERENCE_MAX_DIFF < 0) {
 }
 const REFERENCE_BLOCKS_ACROSS = 8;
 const REFERENCE_BLOCKS_DOWN = 6;
-const failOnGlErrorsValue = process.env.FAIL_ON_GL_ERRORS ?? '0';
-if (!['0', '1'].includes(failOnGlErrorsValue)) {
-  console.error(`usage error: FAIL_ON_GL_ERRORS must be 0 or 1, got "${failOnGlErrorsValue}"`);
-  process.exit(2);
-}
-const failOnGlErrors = failOnGlErrorsValue === '1';
-const expectAudioPeakValue = process.env.EXPECT_AUDIO_PEAK ?? '0';
-if (!['0', '1'].includes(expectAudioPeakValue)) {
-  console.error(`usage error: EXPECT_AUDIO_PEAK must be 0 or 1, got "${expectAudioPeakValue}"`);
-  process.exit(2);
-}
-const expectAudioPeak = expectAudioPeakValue === '1';
+const failOnGlErrors = envFlag('FAIL_ON_GL_ERRORS');
+const expectAudioPeak = envFlag('EXPECT_AUDIO_PEAK');
 const keySequence = (process.env.KEYS ?? '').split(',').filter(Boolean);
 const KEY_HOLD_MS = 150;
 const KEY_GAP_MS = 700;
-const expectJitValue = process.env.EXPECT_JIT ?? '0';
-if (!['0', '1'].includes(expectJitValue)) {
-  console.error(`usage error: EXPECT_JIT must be 0 or 1, got "${expectJitValue}"`);
-  process.exit(2);
-}
-const expectJit = expectJitValue === '1';
-const expectVolumeValue = process.env.EXPECT_VOLUME ?? '0';
-if (!['0', '1'].includes(expectVolumeValue)) {
-  console.error(`usage error: EXPECT_VOLUME must be 0 or 1, got "${expectVolumeValue}"`);
-  process.exit(2);
-}
-const expectVolume = expectVolumeValue === '1';
-const expectSaveValue = process.env.EXPECT_SAVE ?? '0';
-if (!['0', '1'].includes(expectSaveValue)) {
-  console.error(`usage error: EXPECT_SAVE must be 0 or 1, got "${expectSaveValue}"`);
-  process.exit(2);
-}
-const expectSave = expectSaveValue === '1';
+const expectJit = envFlag('EXPECT_JIT');
+const expectVolume = envFlag('EXPECT_VOLUME');
+const expectSave = envFlag('EXPECT_SAVE');
 const saveReloadsValue = process.env.SAVE_RELOADS ?? '1';
 const SAVE_RELOADS = Number(saveReloadsValue);
 if (!Number.isInteger(SAVE_RELOADS) || SAVE_RELOADS < 1) {
   console.error(`usage error: SAVE_RELOADS must be a positive integer, got "${saveReloadsValue}"`);
   process.exit(2);
 }
-const expectBootFailureValue = process.env.EXPECT_BOOT_FAILURE ?? '0';
-if (!['0', '1'].includes(expectBootFailureValue)) {
-  console.error(`usage error: EXPECT_BOOT_FAILURE must be 0 or 1, got "${expectBootFailureValue}"`);
-  process.exit(2);
-}
-const expectBootFailure = expectBootFailureValue === '1';
+const expectBootFailure = envFlag('EXPECT_BOOT_FAILURE');
 if (expectBootFailure) {
   const conflicts = [
     ['EXPECT_AUDIO', expectAudio],
@@ -169,7 +147,8 @@ if (expectBootFailure) {
     process.exit(2);
   }
 }
-const BOOT_FAILURE_WINDOW_MS = 45000;
+// The core gives up 30 s after its first retro_run; the other 30 s cover a slow runner delaying the report.
+const BOOT_FAILURE_WINDOW_MS = 60000;
 const BOOT_FAILURE_POLL_MS = 250;
 const BOOT_FAILURE_LINE = /^\[error\] DOLPHIN_BOOT_FAILED: (.*)$/;
 const JIT_WINDOW_MS = 30000;
@@ -394,26 +373,50 @@ async function isNullVideoDeclared(page) {
   return isDeclared;
 }
 
-// Waits for the boot failure report, then checks the page still answers.
+// Users see the message EmulatorJS displays (.ejs_message), so it must be on the page with the reported text.
+async function showsMessage(page, message) {
+  const squash = (text) => text.replace(/\s+/g, ' ').trim();
+  try {
+    const shown = await withDeadline(page.evaluate(() => document.querySelector('.ejs_message')?.innerText ?? null), CHECK_DEADLINE_MS, 'on-page message read');
+    if (shown === null || !squash(shown).includes(squash(message))) {
+      console.error(`boot failure reported but not shown on the page: expected "${message}" in .ejs_message, found ${shown === null ? 'no message element' : `"${shown}"`}`);
+      return false;
+    }
+  } catch (error) {
+    console.error(`boot failure reported but the on-page message could not be read: ${error.message}`);
+    return false;
+  }
+  console.log('boot failure message shown on the page');
+  return true;
+}
+
+// Waits for the boot failure report, then checks the page shows it and still answers.
 // The report is the page flag or the console line; each poll of the flag has its own deadline
-// because a frozen page never answers.
-async function checkBootFailure(page) {
-  const readFlag = () => withDeadline(page.evaluate(() => window.EJS_dolphinBootFailure ?? null), CHECK_DEADLINE_MS, 'boot failure flag read').catch(() => null);
+// because a frozen page never answers. The window starts at EmulatorJS's game start, since the core's own
+// 30 s deadline starts at its first retro_run, right after that. If the report comes before the game start
+// event it is accepted at once, and BOOT_TIMEOUT_MS bounds a page that neither starts nor reports.
+async function checkBootFailure(page, pageStart) {
+  const readReport = () => withDeadline(page.evaluate(() => window.EJS_dolphinBootFailure ?? null), CHECK_DEADLINE_MS, 'boot failure flag read').catch(() => null);
   const consoleMessage = () => consoleLines.map((line) => BOOT_FAILURE_LINE.exec(line)?.[1]).find(Boolean);
-  const deadline = Date.now() + BOOT_FAILURE_WINDOW_MS;
-  let message = consoleMessage() ?? (await readFlag());
-  while (!message && Date.now() < deadline) {
+  const hasStarted = () => consoleLines.some((line) => line.includes('EJS_onGameStart'));
+  let startedAt = null;
+  const expired = () => {
+    if (startedAt === null && hasStarted()) startedAt = Date.now();
+    return startedAt === null ? Date.now() - pageStart > BOOT_TIMEOUT_MS : Date.now() - startedAt > BOOT_FAILURE_WINDOW_MS;
+  };
+  let message = consoleMessage() ?? (await readReport());
+  while (!message && !expired()) {
     await page.waitForTimeout(BOOT_FAILURE_POLL_MS);
-    message = consoleMessage() ?? (await readFlag());
+    message = consoleMessage() ?? (await readReport());
   }
   if (!message) {
-    const started = consoleLines.some((line) => line.includes('EJS_onGameStart'));
-    console.error(started
-      ? `boot failure not reported: the game started and no failure was reported within ${BOOT_FAILURE_WINDOW_MS} ms (a disc that boots, or a core without the report)`
-      : `boot failure not reported: no failure report and no game start within ${BOOT_FAILURE_WINDOW_MS} ms (the page may be frozen)`);
+    console.error(hasStarted()
+      ? `boot failure not reported: the game started and no failure was reported within ${BOOT_FAILURE_WINDOW_MS} ms of game start (a disc that boots, or a core without the report)`
+      : `boot failure not reported: no failure report and no game start within ${BOOT_TIMEOUT_MS} ms (the page may be frozen)`);
     return false;
   }
   console.log(`boot failure reported: ${message}`);
+  if (!(await showsMessage(page, message))) return false;
   try {
     await withDeadline(page.evaluate(() => 1 + 1), CHECK_DEADLINE_MS, 'page answer check');
   } catch (error) {
@@ -604,7 +607,12 @@ async function waitForPersistedSave(page) {
 // Runs EmulatorJS's beforeunload handler and requires IndexedDB to keep the save.
 // The check needs the idbfs-keep-saves.js pre-js.
 async function checkSaveSurvivesExit(page) {
-  await page.evaluate(() => window.dispatchEvent(new Event('beforeunload')));
+  // The handler runs once here, as on a user's reload. EmulatorJS runs it only while `started`, so
+  // clearing that keeps the real reload from unmounting the already unmounted folder and throwing.
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('beforeunload'));
+    window.EJS_emulator.started = false;
+  });
   // Waits past the 1 s core abort, so every queued persist has run.
   const end = Date.now() + EXIT_SETTLE_MS;
   while (Date.now() < end) {
@@ -660,8 +668,14 @@ async function matchesReference(browser, screenshot) {
   return isMatch;
 }
 
+function noPageErrors(phase) {
+  const errors = pageErrors.filter((text) => !IGNORED_PAGE_ERRORS.some((pattern) => pattern.test(text)));
+  if (errors.length) console.error(`page errors during ${phase}:\n${errors.join('\n')}`);
+  return errors.length === 0;
+}
+
 // Keeps the page running, then checks errors, frame progress and timer responsiveness.
-async function runSoak(page, pageErrors) {
+async function runSoak(page) {
   await page.evaluate(() => {
     window.timerLag = { max: 0, ticks: 0 };
     let last = performance.now();
@@ -679,11 +693,7 @@ async function runSoak(page, pageErrors) {
   const lag = await page.evaluate(() => window.timerLag);
   console.log(`soak ${RUN_SECONDS}s: frames ${frameBefore} -> ${frameAfter} (${((frameAfter - frameBefore) / RUN_SECONDS).toFixed(1)} fps); 50 ms timer max lag ${Math.round(lag.max)} ms over ${lag.ticks} ticks`);
   let ok = true;
-  const errors = pageErrors.filter((text) => !IGNORED_PAGE_ERRORS.some((pattern) => pattern.test(text)));
-  if (errors.length) {
-    console.error(`page errors during run:\n${errors.join('\n')}`);
-    ok = false;
-  }
+  if (!noPageErrors('run')) ok = false;
   if (typeof frameBefore !== 'number' || typeof frameAfter !== 'number' || frameAfter <= frameBefore) {
     console.error('emulator frame count did not advance');
     ok = false;
@@ -706,6 +716,12 @@ function withDeadline(promise, ms, label) {
   return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
 }
 
+// The page listener stays across reloads, so the page error check also covers the post-reload page.
+async function checkSaveAndErrors(page) {
+  const saved = await withDeadline(checkSave(page), SAVE_RELOADS * (SAVE_PERSIST_MS + BOOT_TIMEOUT_MS) + CHECK_DEADLINE_MS, 'save check');
+  return noPageErrors('save check') && saved;
+}
+
 // Boots the game, then runs the checks the environment asks for. Returns the exit code.
 async function runGameChecks(page, browser) {
   await page.waitForFunction(() => window.ejsGameStarted === true, null, { timeout: BOOT_TIMEOUT_MS });
@@ -724,15 +740,16 @@ async function runGameChecks(page, browser) {
   let exitCode = distinctColors >= MIN_DISTINCT_COLORS || nullVideo ? 0 : 1;
   if (exitCode) console.error('screenshot looks blank');
   await pressKeys(page);
-  if (expectAudio && !(await withDeadline(checkAudio(page), CHECK_DEADLINE_MS, 'audio check'))) exitCode = 1;
-  if (expectVolume && !(await withDeadline(checkVolume(page), CHECK_DEADLINE_MS, 'volume check'))) exitCode = 1;
-  if (expectJit && !(await withDeadline(checkJit(page), JIT_WINDOW_MS + CHECK_DEADLINE_MS, 'JIT check'))) exitCode = 1;
-  if (referencePng && !(await matchesReference(browser, screenshot))) exitCode = 1;
-  if (RUN_SECONDS > 0 && !(await withDeadline(runSoak(page, pageErrors), RUN_SECONDS * 1000 + CHECK_DEADLINE_MS, 'run'))) {
-    exitCode = 1;
-  }
-  if (expectSave && !(await withDeadline(checkSave(page), SAVE_RELOADS * (SAVE_PERSIST_MS + BOOT_TIMEOUT_MS) + CHECK_DEADLINE_MS, 'save check'))) {
-    exitCode = 1;
+  const checks = [
+    [expectAudio, () => withDeadline(checkAudio(page), CHECK_DEADLINE_MS, 'audio check')],
+    [expectVolume, () => withDeadline(checkVolume(page), CHECK_DEADLINE_MS, 'volume check')],
+    [expectJit, () => withDeadline(checkJit(page), JIT_WINDOW_MS + CHECK_DEADLINE_MS, 'JIT check')],
+    [referencePng, () => matchesReference(browser, screenshot)],
+    [RUN_SECONDS > 0, () => withDeadline(runSoak(page), RUN_SECONDS * 1000 + CHECK_DEADLINE_MS, 'run')],
+    [expectSave, () => checkSaveAndErrors(page)],
+  ];
+  for (const [isWanted, run] of checks) {
+    if (isWanted && !(await run())) exitCode = 1;
   }
   return exitCode;
 }
@@ -783,13 +800,14 @@ try {
   const romUrl = `/roms/${encodeURIComponent(basename(romFile))}`;
   const optionParams = coreOptions.map(([key, value]) => `&opt.${encodeURIComponent(key)}=${encodeURIComponent(value)}`).join('');
   const pageUrl = `${baseUrl}/?core=${encodeURIComponent(core)}&rom=${encodeURIComponent(romUrl)}${optionParams}`;
+  const pageStart = Date.now();
   await page.goto(pageUrl);
   // The value is fixed when the document is created, so one read after load is enough.
   if (!(await page.evaluate(() => window.crossOriginIsolated))) {
     throw new Error('page is not cross-origin isolated (check the Cross-Origin-Opener-Policy and Cross-Origin-Embedder-Policy headers)');
   }
   if (expectBootFailure) {
-    exitCode = (await checkBootFailure(page)) ? 0 : 1;
+    exitCode = (await checkBootFailure(page, pageStart)) ? 0 : 1;
     await page.screenshot({ path: join(outDir, 'boot-failure.png'), timeout: CHECK_DEADLINE_MS }).catch(() => {});
   } else {
     exitCode = await runGameChecks(page, browser);
