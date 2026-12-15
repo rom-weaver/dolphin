@@ -8,6 +8,7 @@ usage() {
   echo "usage: $0 <core-archive.a> <name>" >&2
   echo "env: PTHREAD_POOL_SIZE STACK_SIZE INITIAL_HEAP HAVE_CHD HAVE_AL AUDIO ASYNC" >&2
   echo "     CORE_EXTENSIONS (comma list, default empty) CORE_SAVE_EXT (default srm) OUT_DIR DEPS_DIR" >&2
+  echo "     EXTRA_EMCC_FLAGS (extra emcc flags, e.g. link settings, for this core only)" >&2
   exit 2
 }
 [ $# -eq 2 ] || usage
@@ -33,6 +34,8 @@ case "$AUDIO" in
   *) die "AUDIO must be rwebaudio or none: $AUDIO" ;;
 esac
 ASYNC=${ASYNC:-0}
+# Read by emcc on every compile and link; "-s" link settings are ignored when compiling.
+EXTRA_EMCC_FLAGS=${EXTRA_EMCC_FLAGS:-}
 CORE_EXTENSIONS=${CORE_EXTENSIONS:-}
 CORE_SAVE_EXT=${CORE_SAVE_EXT:-srm}
 
@@ -75,7 +78,7 @@ echo "${make_args[*]}" >"$stamp"
 
 cp -f "$archive" "$tree/libretro_emscripten.a"
 rm -f "$tree/${name}_libretro.js" "$tree/${name}_libretro.wasm"
-emsdk_run emmake make -C "$tree" "${make_args[@]}" -j"$(nproc)"
+EMCC_CFLAGS="$EXTRA_EMCC_FLAGS" emsdk_run emmake make -C "$tree" "${make_args[@]}" -j"$(nproc)"
 [ -f "$tree/${name}_libretro.wasm" ] || die "link produced no ${name}_libretro.wasm"
 
 pack=$OUT_DIR/build/$name/pack

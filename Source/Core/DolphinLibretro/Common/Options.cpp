@@ -95,7 +95,10 @@ static const struct retro_core_option_v2_category option_cats[] = {
   { NULL, NULL, NULL }
 };
 
-#if defined(_M_X86_64)
+#if defined(__EMSCRIPTEN__)
+  #define CPU_CORE_DEFAULT "6" // PowerPC::CPUCore::WasmJit
+  #define CPU_CORE_JIT_ENTRY { "6", "WebAssembly JIT (Recommended)" },
+#elif defined(_M_X86_64)
   #define CPU_CORE_DEFAULT "1" // PowerPC::CPUCore::JIT64
   #define CPU_CORE_JIT_ENTRY { "1", "JIT64 (Recommended)" },
 #elif defined(_M_ARM_32)

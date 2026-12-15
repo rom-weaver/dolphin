@@ -147,6 +147,10 @@ inline std::string CPUCoreToString(PowerPC::CPUCore core)
       return "JIT64";
     case PowerPC::CPUCore::JITARM64:
       return "JIT ARM64";
+#ifdef __EMSCRIPTEN__
+    case PowerPC::CPUCore::WasmJit:
+      return "WebAssembly JIT";
+#endif
 #ifdef _M_ARM_32
     //case PowerPC::CPUCore::JITARM:
     //  return "JIT ARM32";

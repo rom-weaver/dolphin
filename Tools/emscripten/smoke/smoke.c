@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Minimal headless libretro frontend used to smoke-test dolphin_libretro_emscripten.a under Node.
-// Usage: node smoke.js <system-dir> <save-dir> <game.dol> [frames]
+// Usage: node smoke.js <system-dir> <save-dir> <game.dol> [frames] [key=value,key=value core options]
 #include <libretro.h>
 
 #include <errno.h>
@@ -28,6 +28,28 @@ static void log_cb(enum retro_log_level level, const char* fmt, ...)
   va_end(ap);
 }
 
+static const char* g_core_options;  // "dolphin_cpu_core=5,dolphin_xyz=abc"
+
+// Looks up key in g_core_options. Returns NULL when unset.
+static const char* option_override(const char* key)
+{
+  static char value[64];
+  const char* list = g_core_options;
+  const size_t key_len = strlen(key);
+  while (list && *list)
+  {
+    const char* end = strchr(list, ',');
+    const size_t len = end ? (size_t)(end - list) : strlen(list);
+    if (len > key_len + 1 && strncmp(list, key, key_len) == 0 && list[key_len] == '=')
+    {
+      snprintf(value, sizeof(value), "%.*s", (int)(len - key_len - 1), list + key_len + 1);
+      return value;
+    }
+    list = end ? end + 1 : NULL;
+  }
+  return NULL;
+}
+
 static bool env_cb(unsigned cmd, void* data)
 {
   switch (cmd)
@@ -51,6 +73,12 @@ static bool env_cb(unsigned cmd, void* data)
     if (var->key && strcmp(var->key, "dolphin_renderer") == 0)
     {
       var->value = "Null";
+      return true;
+    }
+    const char* override = var->key ? option_override(var->key) : NULL;
+    if (override)
+    {
+      var->value = override;
       return true;
     }
     return false;  // everything else keeps its default
@@ -116,9 +144,11 @@ int main(int argc, char** argv)
   g_system_dir = argv[1];
   g_save_dir = argv[2];
   int frames = 300;
+  if (argc > 5)
+    g_core_options = argv[5];
   if (argc > 4 && !parse_frames(argv[4], &frames))
   {
-    fprintf(stderr, "usage: %s <system-dir> <save-dir> <game> [frames >= 1]\n", argv[0]);
+    fprintf(stderr, "usage: %s <system-dir> <save-dir> <game> [frames >= 1] [key=value,...]\n", argv[0]);
     return 2;
   }
 

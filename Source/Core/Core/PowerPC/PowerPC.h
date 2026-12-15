@@ -38,6 +38,9 @@ enum class CPUCore
   JIT64 = 1,
   JITARM64 = 4,
   CachedInterpreter = 5,
+#ifdef __EMSCRIPTEN__
+  WasmJit = 6,
+#endif
 };
 
 enum class CoreMode

@@ -98,6 +98,17 @@ EJS_DATA_DIR=... PLAYWRIGHT_DIR=... SYSTEM_ZIP=$OUT_DIR/dolphin-sys.zip CORE_OPT
   RUN_SECONDS=20 EXPECT_AUDIO=1 Tools/emulatorjs/boot-test.mjs dolphin gxtest.dol <out-dir>
 ```
 
+## WebAssembly JIT (CPU core)
+
+On Emscripten the CPU core defaults to `WasmJit` (`dolphin_cpu_core=6`, "WebAssembly JIT (Recommended)"), ported from
+gamecube-webgpu (`Source/Core/Core/PowerPC/WasmJit/`). `dolphin_cpu_core=5` selects Cached Interpreter.
+Hot blocks are translated into WebAssembly modules that the CPU thread instantiates synchronously and adds to the
+function table and import 64-bit helpers, so the final link needs `-sALLOW_TABLE_GROWTH=1 -sWASM_BIGINT=1` (set by `build-dolphin.sh` and the smoke).
+Translated floating point code simplifies Dolphin's behavior: FPSCR result and exception flags are not updated,
+`a*c+b` is not fused, NaN payloads follow WebAssembly rules, and single-precision multiply does not pre-round its
+operand to 25 bits. Instructions without an inline translation use the exact interpreter function.
+The Node smoke takes core options as a fourth argument: `build-and-run.sh <build-dir> <game> 300 dolphin_cpu_core=5`.
+
 Worker crashes: `patches/retroarch-export-thread-crashed.patch` exports `__emscripten_thread_crashed`.
 A pthread exception then shows the real error instead of a `ReferenceError`.
 
