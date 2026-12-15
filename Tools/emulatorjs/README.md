@@ -160,6 +160,19 @@ It passes them to the Node smoke as the fifth argument.
 The smoke prints these counts and fails when the JIT translates no block or rejects a module.
 `EXPECT_JIT=1` does the same check in the browser.
 
+## Memory card
+
+Slot A is a 2 MiB (251-block) card held in a static buffer in the core (`LibretroMemoryCard`).
+The core exposes the buffer as `RETRO_MEMORY_SAVE_RAM`, so EmulatorJS stores it as `<game>.srm` in its IndexedDB-backed
+`/data/saves` and loads it before the game runs. Native libretro builds behave the same way.
+The core creates the card when emulation starts, after the frontend has loaded the `.srm`.
+It formats the buffer (SJIS for NTSC-J discs, ANSI otherwise) only when the buffer holds no card with a valid header.
+Slot B keeps the stock memory card behavior.
+A frontend that loads another game without reloading the core and has no `.srm` for it keeps the previous card.
+
+`EXPECT_SAVE=1` (0 or 1) makes `boot-test.mjs` read the save through `EJS_emulator.gameManager.getSaveFile()`,
+require 2 MiB with valid header checksums, reload the page and require the same bytes back.
+
 ## Worker crashes and audio
 
 Worker crashes: `patches/retroarch-export-thread-crashed.patch` exports `__emscripten_thread_crashed`.

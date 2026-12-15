@@ -5,6 +5,7 @@ add_library(dolphin_libretro SHARED
   Host.cpp
   Input.cpp
   Log.cpp
+  LibretroMemoryCard.cpp
   Main.cpp
   Video.cpp
   VR.cpp
