@@ -300,6 +300,14 @@ bool retro_load_game(const struct retro_game_info* game)
   else
     sys_dir = "dolphin-emu" DIR_SEP "Sys";
 
+#ifdef __EMSCRIPTEN__
+  // EmulatorJS extracts the Sys zip into its own system dir, which the frontend may not report.
+  constexpr const char* WEB_SYS_DIR = "/home/web_user/retroarch/system/dolphin-emu/Sys";
+  if (!File::Exists(std::string(sys_dir) + DIR_SEP GECKO_CODE_HANDLER) &&
+      File::Exists(std::string(WEB_SYS_DIR) + DIR_SEP GECKO_CODE_HANDLER))
+    sys_dir = WEB_SYS_DIR;
+#endif
+
 #ifdef ANDROID
   static bool sysdir_set = false;
 
