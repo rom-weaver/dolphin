@@ -3,14 +3,15 @@ and dolphin-sys.zip.
 
 Dolphin itself is GPL-2.0-or-later (COPYING and LICENSES/GPL-2.0-or-later.txt in the source
 repository). The core is linked with RetroArch (GPL-3.0-or-later), so the combined
-binary is distributed under GPL-3.0. Corresponding source is the Dolphin commit named in the
-release's SOURCE file and the RetroArch commit named below. Below are the licence texts of the
-libraries linked into the core that require their notice in binary redistributions.
+binary is distributed under GPL-3.0. Corresponding source is the Dolphin commit in the
+release's SOURCE file, and RetroArch's commit below. Below are the licence texts that libraries
+linked into the core need in binary releases.
 
-The paths after "Text from" are relative to the Dolphin source repository unless they start
-with RetroArch/ (EmulatorJS/RetroArch at 31ccb892522a7b0e914dc71731f0834c6495a218,
-the commit pinned in Tools/emulatorjs/env.sh) or emsdk/ (Emscripten SDK 3.1.74, upstream/emscripten),
-except the LGPL-2.1 text, which comes from the system copy in /usr/share/common-licenses/.
+Paths after "Text from" are relative to the Dolphin source repository, except:
+- RetroArch/ paths: EmulatorJS/RetroArch at 31ccb892522a7b0e914dc71731f0834c6495a218, pinned in
+  Tools/emulatorjs/env.sh;
+- emsdk/ paths: Emscripten SDK 3.1.74 (upstream/emscripten);
+- the LGPL-2.1 text: the system copy in /usr/share/common-licenses/.
 
 Components with no notice to reproduce (public domain, or an exception for binaries):
   liblzma (Public domain; its COPYING is reproduced below for completeness),

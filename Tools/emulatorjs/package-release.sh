@@ -3,7 +3,7 @@
 # Usage: package-release.sh <out-dir> <release-dir>
 #   <out-dir>      the OUT_DIR build-dolphin.sh wrote to
 #   <release-dir>  directory that receives the assets (created if missing)
-# Offline: it only copies, hashes and runs git rev-parse/status.
+# Offline: it makes no network calls. It only touches local files and reads git state.
 set -eu
 
 [ $# -eq 2 ] || { echo "usage: $0 <out-dir> <release-dir>" >&2; exit 2; }
@@ -35,7 +35,7 @@ fi
 
 mkdir -p "$rel"
 rel_abs=$(cd "$rel" && pwd)
-# The old assets are removed before copying, which would delete an input that lives in the release directory.
+# Removing old assets would delete an input that lives in the release directory.
 for input in "$data" "$report" "$sys" "$here/NOTICE"; do
   if [ "$(cd "$(dirname "$input")" && pwd)" = "$rel_abs" ]; then
     echo "error: the release directory holds an input ($input); choose another directory" >&2
