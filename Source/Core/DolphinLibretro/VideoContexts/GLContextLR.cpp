@@ -46,6 +46,37 @@ CurrentGLVersion QueryCurrentGLVersion(bool gles)
   return v;
 }
 
+#ifdef __EMSCRIPTEN__
+struct GLHandoffState
+{
+  bool valid = false;
+  GLboolean scissor_test = GL_FALSE;
+  GLboolean color_mask[4] = {GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE};
+  GLint vertex_array = 0;
+};
+
+GLHandoffState s_frontend_state;
+GLHandoffState s_dolphin_state;
+
+void CaptureGLHandoffState(GLHandoffState* state)
+{
+  state->scissor_test = glIsEnabled(GL_SCISSOR_TEST);
+  glGetBooleanv(GL_COLOR_WRITEMASK, state->color_mask);
+  glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &state->vertex_array);
+  state->valid = true;
+}
+
+void ApplyGLHandoffState(const GLHandoffState& state)
+{
+  if (state.scissor_test)
+    glEnable(GL_SCISSOR_TEST);
+  else
+    glDisable(GL_SCISSOR_TEST);
+  glColorMask(state.color_mask[0], state.color_mask[1], state.color_mask[2], state.color_mask[3]);
+  glBindVertexArray(static_cast<GLuint>(state.vertex_array));
+}
+#endif
+
 #if defined(HAVE_EGL)
 class GLContextLRSharedEGL final : public GLContext
 {
@@ -357,11 +388,31 @@ void GLContextLR::Swap()
   // RetroArch does not reset it. The scaled canvas draw would clip to that box, showing a zoomed
   // corner.
   glDisable(GL_SCISSOR_TEST);
+  CaptureGLHandoffState(&s_frontend_state);
 #endif
   Libretro::Video::video_cb(VideoCommon::g_is_duplicate_frame ? nullptr : RETRO_HW_FRAME_BUFFER_VALID,
         m_backbuffer_width, m_backbuffer_height, 0);
 #ifdef __EMSCRIPTEN__
   glEnable(GL_SCISSOR_TEST);
+#endif
+}
+
+void GLContextLR::ToFrontend()
+{
+#ifdef __EMSCRIPTEN__
+  if (!s_frontend_state.valid)
+    return;
+  CaptureGLHandoffState(&s_dolphin_state);
+  ApplyGLHandoffState(s_frontend_state);
+#endif
+}
+
+void GLContextLR::FromFrontend()
+{
+#ifdef __EMSCRIPTEN__
+  if (s_dolphin_state.valid)
+    ApplyGLHandoffState(s_dolphin_state);
+  s_dolphin_state.valid = false;
 #endif
 }
 

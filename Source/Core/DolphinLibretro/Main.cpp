@@ -51,6 +51,7 @@
 #endif
 #include "DolphinLibretro/Video.h"
 #include "DolphinLibretro/VR.h"
+#include "DolphinLibretro/VideoContexts/GLContextLR.h"
 #include "VideoBackends/OGL/OGLTexture.h"
 #include "VideoBackends/OGL/OGLGfx.h"
 #include "VideoCommon/AsyncRequests.h"
@@ -339,6 +340,23 @@ void retro_run(void)
 {
   if (s_boot_failed)
     return;
+
+  // Gives the frontend Dolphin's GL state as of its last Swap when this returns, for the frame
+  // redraws it does between calls (see GLContextLR::ToFrontend).
+  struct FrontendGLState
+  {
+    FrontendGLState()
+    {
+      if (m_active)
+        GLContextLR::FromFrontend();
+    }
+    ~FrontendGLState()
+    {
+      if (m_active)
+        GLContextLR::ToFrontend();
+    }
+    bool m_active = Config::Get(Config::MAIN_GFX_BACKEND) == "OGL";
+  } frontend_gl_state;
 
   Libretro::Input::InitSensors();
   Libretro::Options::CheckForUpdatedVariables();
