@@ -14,9 +14,9 @@ archive=$build_dir/dolphin_libretro_emscripten.a
 
 # GameCube formats from Main.cpp valid_extensions (no wbfs/wad: v1 is GameCube only).
 # WasmJit adds translated blocks to the function table at run time, so the link needs
-# ALLOW_TABLE_GROWTH.
+# ALLOW_TABLE_GROWTH. memfs-own-disc.js keeps the disc array in MEMFS instead of copying it.
 CORE_EXTENSIONS=elf,dol,gcm,iso,tgc,ciso,gcz,rvz,wia \
-  EXTRA_EMCC_FLAGS="-sALLOW_TABLE_GROWTH=1" \
+  EXTRA_EMCC_FLAGS="-sALLOW_TABLE_GROWTH=1 --pre-js $TOOLS_DIR/memfs-own-disc.js" \
   INITIAL_HEAP=${INITIAL_HEAP:-1073741824} \
   "$TOOLS_DIR/build-core.sh" "$archive" dolphin
 

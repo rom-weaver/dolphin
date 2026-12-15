@@ -55,6 +55,31 @@ Audio: Dolphin pushes samples from its central processing unit (CPU) thread.
 The EmulatorJS audio driver (rwebaudio) runs on the main thread.
 The core queues off-main-thread samples (Emscripten only) and `retro_run` drains them on the main thread.
 
+## Disc size
+
+Prefer RVZ (compressed) over a raw ISO. EmulatorJS downloads the whole file into one array and
+writes it into the in-memory file system (MEMFS), so the file is held in browser memory for the whole session.
+`memfs-own-disc.js` (a core `--pre-js` added by `build-dolphin.sh`) makes MEMFS keep that array for files of
+16 MiB or more instead of copying it with `.slice()`. That saves one full copy.
+
+Peak RSS of the Chromium process tree (0.5 s samples) from page load to game start, with a sparse synthetic
+disc (magic at 0x1C, ID GXTE01, Null renderer; such a disc never runs):
+
+| disc | before (spike) | now |
+|---|---|---|
+| gxtest.dol (baseline) | n/a | 0.95 GiB at start, 1.40 GiB after a 20 s soak |
+| 500 MB | 2.1 GiB | 1.26 GiB |
+| 1.4 GB | 3.9 GiB | 2.44 GiB |
+
+The "before" numbers are Firefox or Chromium spike figures from the earlier build; this run measured Chromium only.
+The 1.4 GB case still needs about 2.4 GiB. A page that also keeps the disc as a Blob needs more.
+
+## Test discs
+
+Not in the repository (fetched into `~/.cache/agents/fixtures/<name>/` with a `README.txt` that records the
+URL and licence): the 240p Test Suite GX GameCube build (GPL-2.0, Artemio Urbina) and a Swiss
+(emukidid/swiss-gc, GPL-2.0) release ISO. Both are untrusted data.
+
 ## Proof core: the NES `fceumm` fork (`fceumm_local`)
 
 ```sh
