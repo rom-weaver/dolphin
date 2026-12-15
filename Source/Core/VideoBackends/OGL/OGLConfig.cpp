@@ -555,7 +555,8 @@ bool PopulateConfig(GLContext* m_main_gl_context)
 
 #ifdef __EMSCRIPTEN__
   // WebGL has no base-vertex draw entry points; use the zero-based index upload path.
-  // Derived from wasm-dolphin patches/dolphin-wasm/0003-disable-webgl-base-vertex.patch.
+  // Derived from the WebAssembly Dolphin port's 0003-disable-webgl-base-vertex.patch:
+  // https://github.com/dougchansan/wasm-dolphin/blob/62ea91522743c59c8a83c829025d50035f19ee25/patches/dolphin-wasm/0003-disable-webgl-base-vertex.patch
   g_ogl_config.bSupportsGLBaseVertex = false;
   // WebGL2 raises INVALID_OPERATION for glDepthRange(near > far), so use the non-reversed path.
   g_backend_info.bSupportsReversedDepthRange = false;

@@ -10,10 +10,10 @@
 //      RUN_SECONDS=<n> keeps running n seconds after game start (default 0: off). Fails on any page
 //        error (except the Wake Lock denial) or when the frame count does not advance.
 //        Also logs the max lag of a 50 ms timer as a responsiveness diagnostic, and the frames per second.
-//      REFERENCE_PNG=<file> fails when the canvas screenshot differs from this image: both images are
-//        averaged into 8x6 blocks, and the mean absolute difference of the R, G and B block values (0-255)
-//        must not exceed REFERENCE_MAX_DIFF (default 20). A different image size fails. It catches
-//        framing, cropping and large color changes, not missing details.
+//      REFERENCE_PNG=<file> compares the canvas screenshot with this image. Both are averaged into
+//        8x6 blocks. It fails when the mean R, G and B difference (0-255) exceeds REFERENCE_MAX_DIFF
+//        (default 20), or when the sizes differ. It catches framing, cropping and large color
+//        changes, not missing details.
 //      FAIL_ON_GL_ERRORS=1 fails when any console message contains "WebGL:", "GL_INVALID" or "INVALID_"
 import { spawn } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
@@ -173,8 +173,8 @@ async function countDistinctColors(browser, png) {
   return count;
 }
 
-// Mean absolute R, G, B difference (0-255) between the block averages of two PNGs, or null when
-// their sizes differ.
+// Mean absolute R, G, B difference (0-255) of the block averages of two PNGs.
+// Returns null when their sizes differ.
 async function blockMeanDifference(browser, pngA, pngB) {
   const page = await browser.newPage();
   const difference = await page.evaluate(async ([base64A, base64B, blocksAcross, blocksDown]) => {
@@ -189,8 +189,8 @@ async function blockMeanDifference(browser, pngA, pngB) {
     };
     const [a, b] = [await readPixels(base64A), await readPixels(base64B)];
     if (a.width !== b.width || a.height !== b.height) return null;
-    // Compare block averages so animation (scrolling floor, rotating cube) and filtering differences
-    // between renderers do not dominate, while cropping, zoom and misplacement still do.
+    // Compare block averages. Animation and renderer filtering matter little, but cropping and
+    // misplacement still count.
     const blockMeans = ({ width, height, data }) => {
       const cellWidth = Math.ceil(width / blocksAcross);
       const cellHeight = Math.ceil(height / blocksDown);

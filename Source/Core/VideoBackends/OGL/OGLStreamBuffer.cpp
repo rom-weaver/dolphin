@@ -317,7 +317,7 @@ public:
   std::pair<u8*, u32> Map(u32 size) override { return std::make_pair(m_pointer, 0); }
   void Unmap(u32 used_size) override
   {
-    // Other code rebinds the target between frames (and a frontend may too), so bind before upload.
+    // Other code and frontends may rebind the target between frames, so bind before upload.
     glBindBuffer(m_buffertype, m_buffer);
     glBufferSubData(m_buffertype, 0, used_size, m_pointer);
   }
