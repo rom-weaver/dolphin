@@ -19,7 +19,7 @@ case "$name" in
 esac
 
 PTHREAD_POOL_SIZE=${PTHREAD_POOL_SIZE:-32}
-STACK_SIZE=${STACK_SIZE:-134217728}
+STACK_SIZE=${STACK_SIZE:-8388608}
 INITIAL_HEAP=${INITIAL_HEAP:-536870912}
 HAVE_CHD=${HAVE_CHD:-0}
 # HAVE_AL=1 makes the RetroArch Makefile force ASYNC=1 (asyncify), so keep it off.

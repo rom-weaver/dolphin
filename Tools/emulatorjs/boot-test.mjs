@@ -4,6 +4,12 @@
 // usage: boot-test.mjs <core> <rom-file> <out-dir>
 // env: EXPECT_AUDIO=1 also requires a running AudioContext and a stream of sample batches,
 //      EJS_DATA_DIR (required), PLAYWRIGHT_DIR (dir containing node_modules/playwright), BOOT_TIMEOUT_MS
+//      SYSTEM_ZIP=<file> served at /system.zip and extracted into the RetroArch system dir
+//      CORE_OPTIONS=key=value,key=value core options set as EJS_defaultOptions
+//        (a Null video option, e.g. dolphin_renderer=Null, skips the blank-screenshot check)
+//      RUN_SECONDS=<n> keeps running n seconds after game start (default 0: off). Fails on any page
+//        error (except the Wake Lock denial) or when the frame count does not advance.
+//        Also logs the max lag of a 50 ms timer as a responsiveness diagnostic.
 import { spawn } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -39,6 +45,27 @@ const SETTLE_MS = 3000;
 const AUDIO_WINDOW_MS = 2500;
 const MIN_AUDIO_ADVANCE_SEC = 1.5;
 const expectAudio = process.env.EXPECT_AUDIO === '1';
+const RUN_SECONDS = Number(process.env.RUN_SECONDS ?? 0);
+if (!Number.isFinite(RUN_SECONDS) || RUN_SECONDS < 0) {
+  console.error(`usage error: RUN_SECONDS must be a non-negative number, got "${process.env.RUN_SECONDS}"`);
+  process.exit(2);
+}
+const systemZip = process.env.SYSTEM_ZIP ? resolve(process.env.SYSTEM_ZIP) : null;
+if (systemZip && !existsSync(systemZip)) {
+  console.error(`error: SYSTEM_ZIP not found: ${systemZip}`);
+  process.exit(2);
+}
+const coreOptions = [];
+for (const pair of (process.env.CORE_OPTIONS ?? '').split(',').filter(Boolean)) {
+  const index = pair.indexOf('=');
+  if (index < 1) {
+    console.error(`usage error: CORE_OPTIONS entries must be key=value, got "${pair}"`);
+    process.exit(2);
+  }
+  coreOptions.push([pair.slice(0, index), pair.slice(index + 1)]);
+}
+const nullVideo = coreOptions.some(([, value]) => value === 'Null');
+const IGNORED_PAGE_ERRORS = [/Wake Lock/i];
 
 // Records every AudioContext and the sample buffers the core creates on it.
 const AUDIO_PROBE = () => {
@@ -88,7 +115,9 @@ const { chromium } = createRequire(join(resolve(playwrightDir), 'package.json'))
 const serveScript = join(dirname(fileURLToPath(import.meta.url)), 'serve.mjs');
 
 function startServer(romDir) {
-  const child = spawn(process.execPath, [serveScript, '--port', '0', '--rom-dir', romDir], {
+  const args = [serveScript, '--port', '0', '--rom-dir', romDir];
+  if (systemZip) args.push('--system-zip', systemZip);
+  const child = spawn(process.execPath, args, {
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   const ready = new Promise((resolveUrl, reject) => {
@@ -137,9 +166,45 @@ async function checkAudio(page) {
   return isLive;
 }
 
+// Keeps the page running, then checks errors, frame progress and timer responsiveness.
+async function runSoak(page, pageErrors) {
+  await page.evaluate(() => {
+    window.timerLag = { max: 0, ticks: 0 };
+    let last = performance.now();
+    setInterval(() => {
+      const now = performance.now();
+      window.timerLag.max = Math.max(window.timerLag.max, now - last - 50);
+      window.timerLag.ticks += 1;
+      last = now;
+    }, 50);
+  });
+  const readFrame = () => page.evaluate(() => window.EJS_emulator?.gameManager?.getFrameNum?.() ?? null);
+  const frameBefore = await readFrame();
+  await page.waitForTimeout(RUN_SECONDS * 1000);
+  const frameAfter = await readFrame();
+  const lag = await page.evaluate(() => window.timerLag);
+  console.log(`soak ${RUN_SECONDS}s: frames ${frameBefore} -> ${frameAfter}; 50 ms timer max lag ${Math.round(lag.max)} ms over ${lag.ticks} ticks`);
+  let ok = true;
+  const errors = pageErrors.filter((text) => !IGNORED_PAGE_ERRORS.some((pattern) => pattern.test(text)));
+  if (errors.length) {
+    console.error(`page errors during run:\n${errors.join('\n')}`);
+    ok = false;
+  }
+  if (typeof frameBefore !== 'number' || typeof frameAfter !== 'number' || frameAfter <= frameBefore) {
+    console.error('emulator frame count did not advance');
+    ok = false;
+  }
+  if (!lag.ticks) {
+    console.error('page timers did not run');
+    ok = false;
+  }
+  return ok;
+}
+
 await mkdir(outDir, { recursive: true });
 const server = startServer(dirname(resolve(romFile)));
 const consoleLines = [];
+const pageErrors = [];
 let browser;
 let exitCode = 1;
 try {
@@ -151,11 +216,15 @@ try {
   const page = await browser.newPage({ viewport: { width: 1024, height: 768 } });
   if (expectAudio) await page.addInitScript(AUDIO_PROBE);
   page.on('console', (message) => consoleLines.push(`[${message.type()}] ${message.text()}`));
-  page.on('pageerror', (error) => consoleLines.push(`[pageerror] ${error.stack || error.message}`));
+  page.on('pageerror', (error) => {
+    consoleLines.push(`[pageerror] ${error.stack || error.message}`);
+    pageErrors.push(error.stack || error.message);
+  });
   page.on('requestfailed', (request) => consoleLines.push(`[requestfailed] ${request.url()}`));
 
   const romUrl = `/roms/${encodeURIComponent(basename(romFile))}`;
-  await page.goto(`${baseUrl}/?core=${encodeURIComponent(core)}&rom=${encodeURIComponent(romUrl)}`);
+  const optionParams = coreOptions.map(([key, value]) => `&opt.${encodeURIComponent(key)}=${encodeURIComponent(value)}`).join('');
+  await page.goto(`${baseUrl}/?core=${encodeURIComponent(core)}&rom=${encodeURIComponent(romUrl)}${optionParams}`);
   await page.waitForFunction(() => window.crossOriginIsolated === true, null, { timeout: 5000 });
   await page.waitForFunction(() => window.ejsGameStarted === true, null, { timeout: BOOT_TIMEOUT_MS });
   await page.waitForTimeout(SETTLE_MS);
@@ -163,9 +232,10 @@ try {
   const screenshot = await page.locator('#game canvas').first().screenshot({ path: join(outDir, 'screenshot.png') });
   const distinctColors = await countDistinctColors(browser, screenshot);
   console.log(`game started; distinct colors in screenshot: ${distinctColors}`);
-  exitCode = distinctColors >= MIN_DISTINCT_COLORS ? 0 : 1;
+  exitCode = distinctColors >= MIN_DISTINCT_COLORS || nullVideo ? 0 : 1;
   if (exitCode) console.error('screenshot looks blank');
   if (expectAudio && !(await checkAudio(page))) exitCode = 1;
+  if (RUN_SECONDS > 0 && !(await runSoak(page, pageErrors))) exitCode = 1;
 } catch (error) {
   exitCode = 1;
   console.error(`boot failed: ${error.message}`);

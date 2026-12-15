@@ -23,7 +23,7 @@ const ISOLATION_HEADERS = {
   'Cross-Origin-Resource-Policy': 'same-origin',
 };
 
-const TEST_PAGE = `<!doctype html>
+const testPage = (systemZip) => `<!doctype html>
 <meta charset="utf-8">
 <title>EmulatorJS core test</title>
 <style>html,body{margin:0;height:100%;background:#000}#game{width:100%;height:100%}</style>
@@ -36,6 +36,14 @@ const TEST_PAGE = `<!doctype html>
   window.EJS_pathtodata = '/';
   window.EJS_threads = true;
   window.EJS_startOnLoaded = true;
+  // Without this, core options saved/defaulted by EmulatorJS do not reach the core at load.
+  window.EJS_disableLocalStorage = true;
+  const defaultOptions = {};
+  for (const [key, value] of params) if (key.startsWith('opt.')) defaultOptions[key.slice(4)] = value;
+  if (Object.keys(defaultOptions).length) window.EJS_defaultOptions = defaultOptions;
+  if (${systemZip ? 'true' : 'false'}) {
+    window.EJS_externalFiles = { '/home/web_user/retroarch/system/': '/system.zip' };
+  }
   window.EJS_onGameStart = () => {
     window.ejsGameStarted = true;
     console.log('EJS_onGameStart');
@@ -52,6 +60,7 @@ try {
       'data-dir': { type: 'string', default: process.env.EJS_DATA_DIR },
       'cores-dir': { type: 'string', default: outDir },
       'rom-dir': { type: 'string', default: process.env.EJS_ROM_DIR },
+      'system-zip': { type: 'string', default: process.env.SYSTEM_ZIP },
     },
   }));
 } catch (error) {
@@ -72,6 +81,7 @@ const overlayDirs = [
   values['cores-dir'],
   dataDir,
 ].map((dir) => resolve(dir));
+const systemZip = values['system-zip'] ? resolve(values['system-zip']) : null;
 const romDir = values['rom-dir'] ? resolve(values['rom-dir']) : null;
 
 // Returns the file under root for a URL path, or null when it escapes root.
@@ -82,7 +92,9 @@ function resolveInside(root, urlPath) {
 
 async function findFile(urlPath) {
   const candidates = [];
-  if (romDir && urlPath.startsWith('/roms/')) {
+  if (urlPath === '/system.zip' && systemZip) {
+    candidates.push(systemZip);
+  } else if (romDir && urlPath.startsWith('/roms/')) {
     candidates.push(resolveInside(romDir, urlPath.slice('/roms/'.length)));
   } else {
     for (const root of overlayDirs) candidates.push(resolveInside(root, urlPath));
@@ -105,7 +117,7 @@ async function handle(request, response) {
     return;
   }
   if (decodedPath === '/' || decodedPath === '/index.html') {
-    response.writeHead(200, { ...ISOLATION_HEADERS, 'Content-Type': MIME_TYPES['.html'] }).end(TEST_PAGE);
+    response.writeHead(200, { ...ISOLATION_HEADERS, 'Content-Type': MIME_TYPES['.html'] }).end(testPage(Boolean(systemZip)));
     return;
   }
   const file = await findFile(decodedPath);
