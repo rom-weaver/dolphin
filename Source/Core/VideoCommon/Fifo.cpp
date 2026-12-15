@@ -100,6 +100,9 @@ void FifoManager::Init()
   // Padded so that SIMD overreads in the vertex loader are safe
   m_video_buffer = static_cast<u8*>(Common::AllocateMemoryPages(FIFO_SIZE + 4));
   ResetVideoBuffer();
+#ifdef __LIBRETRO__
+  m_gpu_loop_ran.store(false);
+#endif
   if (m_system.IsDualCoreMode())
     m_gpu_mainloop.Prepare();
   m_sync_ticks.store(0);
@@ -135,7 +138,11 @@ void FifoManager::ExitGpuLoop()
 
   // This should break the wait loop in CPU thread
   fifo.bFF_GPReadEnable.store(0, std::memory_order_relaxed);
-  FlushGpu();
+#ifdef __LIBRETRO__
+  // A boot that failed leaves the loop prepared but never run; waiting for it would block forever.
+  if (m_gpu_loop_ran.load())
+#endif
+    FlushGpu();
 
   // Terminate GPU thread loop
   m_emu_running_state.Set();
@@ -303,6 +310,9 @@ void FifoManager::ResetVideoBuffer()
 // Purpose: Keep the Core HW updated about the CPU-GPU distance
 void FifoManager::RunGpuLoop()
 {
+#ifdef __LIBRETRO__
+  m_gpu_loop_ran.store(true);
+#endif
   m_gpu_mainloop.Run(
       [this] {
 #ifdef __LIBRETRO__

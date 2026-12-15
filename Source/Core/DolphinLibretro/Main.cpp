@@ -261,17 +261,50 @@ static void FailBoot(const char* reason)
   Libretro::environ_cb(RETRO_ENVIRONMENT_SHUTDOWN, nullptr);
 }
 
-static bool WaitForEmuThread(Core::System& system, const std::function<bool()>& done)
+// Waits for the emu thread; on a failed or stuck boot reports it and returns false.
+static bool WaitOrFailBoot(Core::System& system, const std::function<bool()>& done)
 {
-  constexpr auto TIMEOUT = std::chrono::seconds(10);
+  constexpr auto TIMEOUT = std::chrono::seconds(30);
   const auto deadline = std::chrono::steady_clock::now() + TIMEOUT;
   while (!done())
   {
     if (Core::IsUninitialized(system) || std::chrono::steady_clock::now() > deadline)
+    {
+      FailBoot("Dolphin could not start this game. The disc image is invalid or unsupported.");
       return false;
+    }
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
   return true;
+}
+
+// Expose GameCube and Wii memory maps to libretro
+static void ExposeMemoryMaps(Core::System& system)
+{
+  auto& memory = system.GetMemory();
+  struct retro_memory_descriptor descs[2] = {};
+  unsigned num_descs = 0;
+
+  descs[num_descs].ptr = memory.GetRAM();
+  descs[num_descs].start = 0x80000000;
+  descs[num_descs].len = memory.GetRamSizeReal();
+  descs[num_descs].flags = RETRO_MEMDESC_BIGENDIAN | RETRO_MEMORY_SYSTEM_RAM;
+  descs[num_descs].addrspace = "MEM1";
+
+  num_descs++;
+
+  if (system.IsWii())
+  {
+    descs[num_descs].ptr = memory.GetEXRAM();
+    descs[num_descs].start = 0x90000000;
+    descs[num_descs].len = memory.GetExRamSizeReal();
+    descs[num_descs].flags = RETRO_MEMDESC_BIGENDIAN | RETRO_MEMORY_SYSTEM_RAM;
+    descs[num_descs].addrspace = "MEM2";
+    num_descs++;
+  }
+
+  struct retro_memory_map mmap = {descs, num_descs};
+  Libretro::environ_cb(RETRO_ENVIRONMENT_SET_MEMORY_MAPS, &mmap);
 }
 
 void retro_run(void)
@@ -326,11 +359,8 @@ void retro_run(void)
 
       // Wait until CPU thread has reached Run()
       auto& cpu_manager = system.GetCPU();
-      if (!WaitForEmuThread(system, [&] { return cpu_manager.HasCPURunStateBeenReached(); }))
-      {
-        FailBoot("Dolphin could not start this game. The disc image is invalid or unsupported.");
+      if (!WaitOrFailBoot(system, [&] { return cpu_manager.HasCPURunStateBeenReached(); }))
         return;
-      }
     }
     else
       Core::EmuThread(system, std::move(Core::g_boot_params), wsi);
@@ -348,42 +378,13 @@ void retro_run(void)
       g_gfx = std::make_unique<Libretro::Video::NullGfx>();
     }
 
-    if (!WaitForEmuThread(system, [&] { return Core::IsRunningOrStarting(system); }))
-    {
-      FailBoot("Dolphin could not start this game. The disc image is invalid or unsupported.");
+    if (!WaitOrFailBoot(system, [&] { return Core::IsRunningOrStarting(system); }))
       return;
-    }
 
     Libretro::g_core_refresh_rate = system.GetVideoInterface().GetTargetRefreshRate();
     Libretro::s_refresh_rate_settled = false;
 
-    // Expose GameCube and Wii memory maps to libretro
-    {
-      auto& memory = system.GetMemory();
-      struct retro_memory_descriptor descs[2] = {};
-      unsigned num_descs = 0;
-
-      descs[num_descs].ptr = memory.GetRAM();
-      descs[num_descs].start = 0x80000000;
-      descs[num_descs].len = memory.GetRamSizeReal();
-      descs[num_descs].flags = RETRO_MEMDESC_BIGENDIAN | RETRO_MEMORY_SYSTEM_RAM;
-      descs[num_descs].addrspace = "MEM1";
-
-      num_descs++;
-
-      if (system.IsWii())
-      {
-        descs[num_descs].ptr = memory.GetEXRAM();
-        descs[num_descs].start = 0x90000000;
-        descs[num_descs].len = memory.GetExRamSizeReal();
-        descs[num_descs].flags = RETRO_MEMDESC_BIGENDIAN | RETRO_MEMORY_SYSTEM_RAM;
-        descs[num_descs].addrspace = "MEM2";
-        num_descs++;
-      }
-
-      struct retro_memory_map mmap = {descs, num_descs};
-      Libretro::environ_cb(RETRO_ENVIRONMENT_SET_MEMORY_MAPS, &mmap);
-    }
+    ExposeMemoryMaps(system);
   }
 
   if(!Libretro::g_emuthread_launched)
