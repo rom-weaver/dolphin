@@ -1,11 +1,11 @@
 #!/bin/bash
-# Builds the Dolphin libretro core for WebAssembly (Emscripten, pthreads) and merges the
-# static libraries into <build-dir>/dolphin_libretro_emscripten.a, skipping the Catch2 and
-# gtest/gmock test libraries.
+# Builds the Dolphin libretro core for WebAssembly (Emscripten, pthreads).
+# Merges the static libraries into <build-dir>/dolphin_libretro_emscripten.a, skipping the
+# Catch2 and gtest/gmock test libraries.
 #
 # Usage: Tools/emscripten/build-libretro.sh <build-dir>
 # Env:   EMSDK_VERSION (default 3.1.74), JOBS (default nproc), BUILD_TYPE (default Release)
-# When EMSDK is unset and emcmake does not run, the script re-executes itself under
+# Without EMSDK or a working emcmake, the script re-executes under
 # `mise exec emsdk@$EMSDK_VERSION`.
 set -euo pipefail
 
@@ -22,8 +22,8 @@ JOBS="${JOBS:-$(nproc)}"
 BUILD_TYPE="${BUILD_TYPE:-Release}"
 OUT=dolphin_libretro_emscripten.a
 
-# Reusable as a cores.json `"builder": "cmake"` cmake_args list (platform switches live in the
-# top-level CMakeLists.txt under if(EMSCRIPTEN)).
+# Reusable as a cores.json `"builder": "cmake"` cmake_args list.
+# Platform switches live in the top-level CMakeLists.txt under if(EMSCRIPTEN).
 CMAKE_ARGS=(
   "-DCMAKE_BUILD_TYPE=${BUILD_TYPE}"
   "-DCMAKE_C_FLAGS=-pthread -msimd128"

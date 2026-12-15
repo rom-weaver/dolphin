@@ -1,9 +1,9 @@
 // Copyright 2026 Dolphin Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-// WebAssembly has no shared-memory aliasing (no shm_open/mmap of one backing at several
-// addresses) and no guard-page faults, so fastmem is impossible. The arena is one heap block;
-// "views" are plain sub-ranges of it. ReserveMemoryRegion fails, which keeps fastmem disabled.
+// WebAssembly cannot map one shared backing at several addresses (no shm_open or mmap).
+// It also has no guard-page faults, so fastmem is impossible. The arena is one heap block.
+// Its "views" are plain sub-ranges of it. ReserveMemoryRegion fails, which keeps fastmem disabled.
 
 #ifdef __EMSCRIPTEN__
 

@@ -3,6 +3,7 @@
 // Usage: node smoke.js <system-dir> <save-dir> <game.dol> [frames]
 #include <libretro.h>
 
+#include <errno.h>
 #include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -45,7 +46,7 @@ static bool env_cb(unsigned cmd, void* data)
     return true;
   case RETRO_ENVIRONMENT_GET_VARIABLE:
   {
-    // Headless: no GL, so ask for the Null video backend (Options.h gfx_settings::RENDERER).
+    // Headless: no OpenGL, so ask for the Null video backend (Options.h gfx_settings::RENDERER).
     struct retro_variable* var = (struct retro_variable*)data;
     if (var->key && strcmp(var->key, "dolphin_renderer") == 0)
     {
@@ -63,7 +64,7 @@ static bool env_cb(unsigned cmd, void* data)
   case RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO:
     return true;
   default:
-    return false;  // no hw render, no vfs
+    return false;  // No hardware rendering or virtual file system.
   }
 }
 
@@ -103,8 +104,10 @@ int main(int argc, char** argv)
   if (argc > 4)
   {
     char* end;
+    errno = 0;
+    // long is 32-bit on wasm32: an out-of-range count saturates and sets ERANGE.
     const long n = strtol(argv[4], &end, 10);
-    if (end == argv[4] || *end != '\0' || n < 1 || n > INT_MAX)
+    if (end == argv[4] || *end != '\0' || errno == ERANGE || n < 1 || n > INT_MAX)
     {
       fprintf(stderr, "usage: %s <system-dir> <save-dir> <game> [frames >= 1]\n", argv[0]);
       return 2;
@@ -141,23 +144,25 @@ int main(int argc, char** argv)
   for (int i = 0; i < frames; i++)
     retro_run();
   const double dt = now() - t0;
+  // Null video draws nothing, so audio is the liveness signal. Count only audio from the run,
+  // not from teardown; the CPU thread keeps pushing after the loop ends.
+  const unsigned long run_audio_frames = g_audio_frames;
 
   printf("ran %d frames in %.3f s = %.2f frames/s; emulated speed %.1f%% (core fps %.2f); "
          "video frames %lu (dupes %lu) %ux%u, audio frames %lu\n",
          frames, dt, frames / dt, 100.0 * (frames / dt) / av.timing.fps, av.timing.fps,
-         g_video_frames, g_dupe_frames, g_width, g_height, g_audio_frames);
+         g_video_frames, g_dupe_frames, g_width, g_height, run_audio_frames);
   fflush(stdout);
   retro_unload_game();
   retro_deinit();
-  // Null video draws nothing, so audio is the liveness signal.
-  if (g_audio_frames == 0)
+  if (run_audio_frames == 0)
   {
     fputs("SMOKE FAILED: no audio frames were produced\n", stderr);
     _exit(1);
   }
   puts("SMOKE OK");
   fflush(stdout);
-  // Skip static destructors/atexit: the core is never torn down in the browser, and wasm atexit
-  // handlers of the merged archive are not signature-clean under Node.
+  // Skip static destructors and atexit. The core is never torn down in the browser.
+  // WebAssembly atexit handlers in the merged archive are not signature-clean under Node.
   _exit(0);
 }

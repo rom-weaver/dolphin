@@ -209,8 +209,8 @@ static void SetRegionFreeFallback(const BootParameters& boot_params)
 } // namespace Libretro
 
 #ifdef __EMSCRIPTEN__
-// No hardware context means the frontend will never call context_reset, so bring up the
-// Null/Software backend here, the way a context reset would, before the first retro_run.
+// With no hardware context, the frontend never calls context_reset. Bring up the
+// Null/Software backend here, as a context reset would, before the first retro_run.
 static void BringUpContextlessBackend()
 {
   if (Libretro::Video::hw_render.context_type == RETRO_HW_CONTEXT_NONE)
