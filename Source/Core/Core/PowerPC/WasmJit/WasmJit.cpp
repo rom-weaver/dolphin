@@ -7,19 +7,21 @@
 //  * Code is cut into blocks with Dolphin's own analyser (the same one its other CPU cores use).
 //  * Every block first runs in a small "cached interpreter" loop written here (tier 0), which also
 //    counts how often the block runs.
-//  * Blocks that turn out hot are queued. Queued blocks are translated in batches into ONE
-//    WebAssembly module (one function per block), which is compiled and instantiated synchronously
-//    on the CPU thread; its functions are put into the program's function table, so a translated
-//    block is called exactly like a C function pointer.
-//  * Inside a translated block, integer, branch, load/store and the common floating point /
-//    paired-single instructions are real WebAssembly code working directly on Dolphin's CPU state
-//    in memory. Every other instruction calls Dolphin's interpreter function for that instruction.
-//  * A block whose final branch jumps back to its own start loops inside WebAssembly for as long
-//    as the time slice lasts; idle loops hand the time back to the scheduler (idle skipping).
+//  * Blocks that turn out hot are queued. Queued blocks are translated in batches into one
+//    WebAssembly module, one function per block. The module is compiled and instantiated
+//    synchronously on the CPU thread. Its functions join the function table; each block is called
+//    like a C function pointer.
+//  * Inside a translated block, integer, branch and load/store instructions are WebAssembly code.
+//    So are the common floating point and paired-single instructions. They work directly on
+//    Dolphin's CPU state in memory. Every other instruction calls its interpreter function.
+//  * A block whose final branch jumps back to its own start loops inside WebAssembly. It runs for
+//    as long as the time slice lasts. Idle loops hand the time back to the scheduler.
 //
 // Known simplifications of the translated floating point code (the interpreter fallback is exact):
-//  FPSCR result/exception flags are not updated, a*c+b is not fused, NaN payloads follow
-//  WebAssembly rules, single-precision multiply does not pre-round its operand to 25 bits.
+//  * Floating-point status and control register (FPSCR) result and exception flags are not updated.
+//  * a*c+b is not fused.
+//  * NaN payloads follow WebAssembly rules.
+//  * Single-precision multiply does not pre-round its operand to 25 bits.
 
 #include <algorithm>
 #include <cmath>
@@ -67,7 +69,7 @@ using InterpFn = void (*)(Interpreter&, UGeckoInstruction);
 enum : u16
 {
   F_WRITE_PC = 1,    // set pc/npc before the instruction (it may end the block)
-  F_CHECK_EXC = 2,   // may raise a DSI / program exception: check afterwards
+  F_CHECK_EXC = 2,   // may raise a data storage interrupt (DSI) or program exception
   F_CHECK_FPU = 4,   // first floating point instruction: FP must be enabled in MSR
   F_IDLE = 8,        // ends an idle loop
   F_END = 16,        // block ends after this instruction
@@ -116,15 +118,15 @@ CoreTiming::CoreTimingManager* s_core_timing;
 Core::System* s_system;
 class WasmJit;
 WasmJit* s_jit;
-// Direct RAM access: effective addresses 0x80000000.. / 0xC0000000.. (the standard BAT mapping every
-// game uses) inside main RAM are read and written straight from Dolphin's RAM buffer, everything else
+// Direct RAM access: effective addresses 0x80000000.. / 0xC0000000.. (the standard block address
+// translation (BAT) mapping that most games use) inside main RAM are read and written straight from Dolphin's RAM buffer, everything else
 // goes through the MMU helpers.
 u32 s_ram_base;   // address of emulated RAM in WebAssembly memory
 u32 s_ram_limit;  // RAM size minus 8, so an 8-byte access cannot run past the end
-u32 s_ram_mask;
-u32 s_l1_base, s_l1_size;
+u32 s_ram_mask;             // RAM allocation (a power of two) minus 1
+u32 s_l1_base, s_l1_size;  // locked L1 cache (games use it at 0xE0000000 as fast scratch memory)
 u32 s_dbat, s_vmem_base, s_vmem_mask;  // Dolphin's data BAT table and fake-VMEM area (0x7E000000)
-bool s_fast_bat = true;  // translate other addresses through the BAT table in generated code  // the locked L1 cache (games use it at 0xE0000000 as fast scratch memory)   // RAM allocation (a power of two) minus 1
+bool s_fast_bat = true;  // translate other addresses through the BAT table in generated code
 bool s_direct_abi = true;
 // Block chaining: at the end of a block, look up the next block in Dolphin's fast block map and
 // tail-call it while the time slice lasts, instead of returning to C++ for every block.
@@ -324,7 +326,7 @@ enum { FN_INTERP, FN_R8, FN_R16, FN_R32, FN_W8, FN_W16, FN_W32, FN_CHECKEXC, FN_
 class Gen
 {
 public:
-  W c;  // function body code
+  W c;
   u32 inline_ops = 0, fallback_ops = 0;
 
   // -- tiny emit helpers
@@ -962,7 +964,7 @@ public:
   static bool IsFpArith(u32 sub5) { return sub5 == 18 || sub5 == 20 || sub5 == 21 || sub5 == 25 || (sub5 >= 28 && sub5 <= 31); }
   void RoundSingle() { op(0xB6); op(0xBB); }
 
-  // Returns false when the instruction is not translated (caller emits the interpreter call).
+  // Returns false when the instruction is not translated.
   bool Inline(const Op& o, const Block& blk)
   {
     const u32 inst = o.inst;
@@ -1430,14 +1432,13 @@ public:
   // Block exit after op o; `depth` = number of open blocks/ifs between here and the loop.
   void Exit(const Op& o, const Block& blk, u32 depth)
   {
-    // pc = npc; downcount -= cycles; performance counters when the game enabled them
+    // Performance counters run only when the game enabled them.
     A(addr(&s_ppc->pc)); A(addr(&s_ppc->npc)); ld32(); tee(T0); st32();
     SubDowncount(o.downcount);
     if (blk.perfmon) { I32(o.downcount); I32(blk.num_load_stores); I32(blk.num_fp); call(FN_PERF); }
     // a block that jumps back to its own start keeps running while the time slice lasts
     // (a pending external or decrementer interrupt is only taken at the end of the time slice, in
-    // CoreTiming::Advance, so it is no reason to stop chaining: before, every block returned to C++
-    // while the game had such an interrupt masked)
+    // CoreTiming::Advance, so it does not stop chaining, even when the game masks it)
     A(addr(&s_ppc->downcount)); ld32(); I32(0); op(0x4A);
     A(addr(&s_ppc->Exceptions)); ld32(); I32(s_chain_ext ? ~u32(EXCEPTION_EXTERNAL_INT | EXCEPTION_DECREMENTER) : ~0u); op(0x71);
     op(0x45); op(0x71); set(CONT);
@@ -2154,7 +2155,7 @@ private:
       return;
 
     Gen gen;
-    W code;  // code section body
+    W code;
     code.uleb(batch.size());
     std::vector<std::vector<Block*>> regions(batch.size());
     for (size_t bi = 0; bi < batch.size(); bi++)
@@ -2246,7 +2247,7 @@ private:
     CountModule(ok, batch.size());
     if (!ok && s_chain)
     {
-      // probably no WebAssembly tail calls in this browser: translate again without chaining
+      // Chaining needs WebAssembly tail calls: translate again without chaining
       ERROR_LOG_FMT(DYNA_REC, "WasmJit: module rejected, retrying without block chaining");
       s_chain = false;
       m_pending.swap(batch);

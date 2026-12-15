@@ -107,18 +107,30 @@ EJS_DATA_DIR=... PLAYWRIGHT_DIR=... SYSTEM_ZIP=$OUT_DIR/dolphin-sys.zip CORE_OPT
 
 ## WebAssembly JIT (CPU core)
 
-On Emscripten the CPU core defaults to `WasmJit` (`dolphin_cpu_core=6`, "WebAssembly JIT (Recommended)"), ported from
-gamecube-webgpu (`Source/Core/Core/PowerPC/WasmJit/`). `dolphin_cpu_core=5` selects Cached Interpreter.
-Hot blocks are translated into WebAssembly modules that the CPU thread instantiates synchronously and adds to the
-function table and import 64-bit helpers, so the final link needs `-sALLOW_TABLE_GROWTH=1 -sWASM_BIGINT=1` (set by `build-dolphin.sh` and the smoke).
-Translated floating point code simplifies Dolphin's behavior: FPSCR result and exception flags are not updated,
-`a*c+b` is not fused, NaN payloads follow WebAssembly rules, and single-precision multiply does not pre-round its
-operand to 25 bits. Instructions without an inline translation use the exact interpreter function.
-The Node smoke takes core options as a fourth argument: `build-and-run.sh <build-dir> <game> 300 dolphin_cpu_core=5`.
-The generated modules import the C++ helpers by function pointer (table index), never by export name: optimized links
-(`-O3` in the RetroArch Makefile) minify the Wasm export names, so `wasmExports['gcw_j_r8']` is undefined there and
-every module was rejected, silently, with the JIT never translating a block. `gcw_jit_stat(0..3)` (instances, modules,
-blocks, rejected) makes this visible: the smoke prints it and fails on a dead JIT, `EXPECT_JIT=1` does the same in the browser.
+On Emscripten the CPU core defaults to `WasmJit` (`dolphin_cpu_core=6`, "WebAssembly JIT (Recommended)").
+It is ported from gamecube-webgpu (`Source/Core/Core/PowerPC/WasmJit/`).
+`dolphin_cpu_core=5` selects Cached Interpreter.
+
+Hot blocks are translated into WebAssembly modules.
+The CPU thread instantiates each module synchronously and adds its functions to the function table.
+The final link therefore needs `-sALLOW_TABLE_GROWTH=1`, which `build-dolphin.sh` and the smoke set.
+The modules import the C++ helpers by function pointer, never by export name.
+Optimized links (`-O3` in the RetroArch Makefile) minify the Wasm export names.
+
+Translated floating point code simplifies Dolphin's behavior in four ways:
+
+- Floating-point status and control register (FPSCR) result and exception flags are not updated.
+- `a*c+b` is not fused.
+- NaN payloads follow WebAssembly rules.
+- Single-precision multiply does not pre-round its operand to 25 bits.
+
+Instructions without an inline translation use the exact interpreter function.
+
+`build-and-run.sh` takes core options as its fourth argument: `build-and-run.sh <build-dir> <game> 300 dolphin_cpu_core=5`.
+It passes them to the Node smoke as the fifth argument.
+`gcw_jit_stat(0..3)` counts instances, installed modules, translated blocks and rejected modules.
+The smoke prints these counts and fails when the JIT translates no block or rejects a module.
+`EXPECT_JIT=1` does the same check in the browser.
 
 Worker crashes: `patches/retroarch-export-thread-crashed.patch` exports `__emscripten_thread_crashed`.
 A pthread exception then shows the real error instead of a `ReferenceError`.
