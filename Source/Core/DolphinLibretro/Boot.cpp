@@ -758,7 +758,7 @@ bool retro_load_game(const struct retro_game_info* game)
       Libretro::Video::hw_render.context_type == RETRO_HW_CONTEXT_NONE)
   {
     ERROR_LOG_FMT(VIDEO, "No hardware render context was granted; refusing to load");
-    Libretro::ReportLoadFailure("Dolphin needs WebGL 2 and this browser did not provide it.");
+    Libretro::ShowBootFailureOnPage("Dolphin needs WebGL 2 and this browser did not provide it.");
     return false;
   }
   WindowSystemInfo wsi(WindowSystemType::Libretro, nullptr, nullptr, nullptr);
@@ -794,7 +794,7 @@ bool retro_load_game(const struct retro_game_info* game)
     if (normalized_game_paths.empty())
     {
       ERROR_LOG_FMT(BOOT, "Could not boot {}. M3U contains no paths", game->path);
-      Libretro::ReportLoadFailure("Dolphin could not load this game: the playlist is empty.");
+      Libretro::ShowBootFailureOnPage("Dolphin could not load this game: the playlist is empty.");
       return false;
     }
   }
@@ -850,7 +850,7 @@ bool retro_load_game(const struct retro_game_info* game)
   if (!BootManager::BootCore(Core::System::GetInstance(), std::move(boot_params), wsi))
   {
     ERROR_LOG_FMT(BOOT, "Could not boot {}", game->path);
-    Libretro::ReportLoadFailure(
+    Libretro::ShowBootFailureOnPage(
         "Dolphin could not load this game; the file may be damaged or not a GameCube game.");
     return false;
   }

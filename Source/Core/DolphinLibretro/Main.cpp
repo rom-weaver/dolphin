@@ -271,32 +271,12 @@ static constexpr const char* BOOT_ENDED_MESSAGE =
     "Dolphin could not start this game; the log has details.";
 #endif
 
-// On web, SHUTDOWN clears the frontend queue, so the message goes to EmulatorJS's own display.
-// EJS_dolphinBootFailure and the "DOLPHIN_BOOT_FAILED" console line tell the page.
-static void ShowBootFailureOnPage([[maybe_unused]] const char* reason)
-{
-#ifdef __EMSCRIPTEN__
-  MAIN_THREAD_EM_ASM(
-      {
-        const message = UTF8ToString($0);
-        window.EJS_dolphinBootFailure = message;
-        console.error('DOLPHIN_BOOT_FAILED: ' + message);
-        const emulator = window.EJS_emulator;
-        if (!emulator || !emulator.displayMessage)
-          return;
-        emulator.displayMessage(message, 60000);
-        emulator.msgElem.style.background = 'rgba(0, 0, 0, 0.85)';
-      },
-      reason);
-#endif
-}
-
 static void FailBoot(const char* reason)
 {
   s_boot_failed = true;
   ERROR_LOG_FMT(BOOT, "{}", reason);
   Libretro::Log::DoLogFrontEnd(RETRO_LOG_ERROR, reason, 8000);
-  ShowBootFailureOnPage(reason);
+  Libretro::ShowBootFailureOnPage(reason);
   Libretro::environ_cb(RETRO_ENVIRONMENT_SHUTDOWN, nullptr);
 }
 
@@ -884,8 +864,22 @@ void retro_cheat_set(unsigned index, bool enabled, const char *code)
 }
 } // extern "C"
 
-// retro_load_game returning false leaves RetroArch at its own menu, so say why on the page too.
-void Libretro::ReportLoadFailure(const char* reason)
+// On web, SHUTDOWN clears the frontend queue, so the message goes to EmulatorJS's own display.
+// EJS_dolphinBootFailure and the "DOLPHIN_BOOT_FAILED" console line tell the page.
+void Libretro::ShowBootFailureOnPage([[maybe_unused]] const char* reason)
 {
-  ShowBootFailureOnPage(reason);
+#ifdef __EMSCRIPTEN__
+  MAIN_THREAD_EM_ASM(
+      {
+        const message = UTF8ToString($0);
+        window.EJS_dolphinBootFailure = message;
+        console.error('DOLPHIN_BOOT_FAILED: ' + message);
+        const emulator = window.EJS_emulator;
+        if (!emulator || !emulator.displayMessage)
+          return;
+        emulator.displayMessage(message, 60000);
+        emulator.msgElem.style.background = 'rgba(0, 0, 0, 0.85)';
+      },
+      reason);
+#endif
 }

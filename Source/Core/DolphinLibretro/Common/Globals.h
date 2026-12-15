@@ -13,7 +13,9 @@ namespace Libretro
 extern retro_environment_t environ_cb;
 extern bool g_emuthread_launched;
 extern std::size_t g_serialize_size;
-void ReportLoadFailure(const char* reason);
+// Tells the page why the game did not start (no-op off the web); retro_load_game returning false
+// otherwise leaves RetroArch at its own menu with no reason.
+void ShowBootFailureOnPage(const char* reason);
 extern std::vector<Gecko::GeckoCode> g_gecko_codes;
 extern std::vector<ActionReplay::ARCode> g_ar_codes;
 inline constexpr unsigned g_gbplayer_subsystem_id = 0x101;

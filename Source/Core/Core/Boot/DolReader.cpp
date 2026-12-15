@@ -75,7 +75,7 @@ bool DolReader::Initialize(std::span<const u8> buffer)
     // apploaders/IOS align the size and work from there.
     // we will do the same, and prepare data to be read later with aligned sizes
     // yes it can read too much, but thats how apploaders/IOS work
-    // it will also cause the effect of the dol not loading once it is to be read out of bounds
+    // a section whose own bytes are not all in the file still fails to load
     const u64 section_size = Common::AlignUp(static_cast<u64>(m_dolheader.m_text_size[i]), 32);
     if (section_size != m_dolheader.m_text_size[i])
     {
