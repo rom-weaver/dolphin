@@ -7,9 +7,16 @@ dolphin_libretro (core, dolphin-thread-wasm.data)
   the archive. The patches applied to it are in Tools/emulatorjs/patches/.
 
 dolphin-sys.zip (dolphin-emu/Sys/)
-  GC/dsp_rom.bin, GC/dsp_coef.bin   GPL-2.0-or-later, part of Dolphin.
-  GameSettings/, Shaders/,
-  codehandler.bin                   GPL-2.0-or-later, part of Dolphin.
+  GC/dsp_rom.bin, GC/dsp_coef.bin   Dolphin's free DSP ROM replacement (source: docs/DSP/free_dsp_rom/).
+  GameSettings/, Shaders/           Part of Dolphin. These files carry no per-file licence tag and fall
+                                    under the repository licence in COPYING (most of Dolphin's original
+                                    code is GPL-2.0-or-later), except:
+    Shaders/FXAA.glsl               WTFPL version 2, Copyright (C) 2013 mudlord (text in the file).
+    Shaders/integer_scaling.glsl,
+    parts of Shaders/default_pre_post_process.glsl
+                                    Public domain (Themaister; Sam Belliveau), as stated in the files.
+  codehandler.bin                   MIT, Copyright (c) 2010-2017 Nuke, brkirch, Y.S, Kenobi,
+                                    gamemasterplc. Source: docs/codehandler.s. Licence text below.
   GC/font_western.bin,
   GC/font_japanese.bin              Apache-2.0. Generated from Droid Sans, Copyright 2006-2014 Google
                                     Corporation. Full text: GC/font-licenses.txt in the zip.
@@ -20,4 +27,28 @@ dolphin-sys.zip (dolphin-emu/Sys/)
                                     in the zip.
 
 Not shipped: Themes/, flag and platform images, wiitdb-*.txt, triforcetdb-en.txt, totaldb.dsy,
-Wii/, Load/, Profiles/ and the achievement images.
+ApprovedInis.json, Wii/, Load/, Profiles/ and the achievement images.
+
+codehandler.bin licence (from docs/codehandler.s)
+-------------------------------------------------
+MIT License
+
+Copyright (c) 2010-2017 Nuke, brkirch, Y.S, Kenobi, gamemasterplc
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
