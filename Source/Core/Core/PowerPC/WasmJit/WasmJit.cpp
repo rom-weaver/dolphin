@@ -129,7 +129,7 @@ bool s_fast_bat = true;  // translate other addresses through the BAT table in g
 bool s_direct_abi = true;
 // Block chaining: at the end of a block, look up the next block in Dolphin's fast block map and
 // tail-call it while the time slice lasts, instead of returning to C++ for every block.
-bool s_chain = true;  // switched off if the browser rejects tail calls
+bool s_chain = true;  // switched off when the engine has no tail calls (probed once at start)
 u32 s_fast_map;       // address of JitBaseBlockCache's fast block map (fallback variant)
 bool s_chain_ext = true;
 bool s_region_lazy = true;
@@ -144,7 +144,8 @@ volatile u32 s_stat_jits, s_stat_modules, s_stat_blocks, s_stat_rejected;
 // ----------
 extern "C" {
 // Health of the translator, so a dead JIT can be detected from outside (smoke, boot-test):
-// 0 JIT instances created, 1 modules installed, 2 blocks translated, 3 modules rejected.
+// 0 JIT instances created, 1 modules installed, 2 blocks translated, 3 modules rejected,
+// 4 block chaining enabled.
 EMSCRIPTEN_KEEPALIVE u32 gcw_jit_stat(int which)
 {
   switch (which)
@@ -155,6 +156,8 @@ EMSCRIPTEN_KEEPALIVE u32 gcw_jit_stat(int which)
     return s_stat_modules;
   case 2:
     return s_stat_blocks;
+  case 4:
+    return s_chain ? 1 : 0;  // block chaining on (the engine has tail calls)
   default:
     return s_stat_rejected;
   }
@@ -199,55 +202,22 @@ EMSCRIPTEN_KEEPALIVE void gcw_j_w64(u64 v, u32 a)
 {
   s_mmu->Write<u64>(v, a);
 }
-// writes to the graphics FIFO ("gather pipe" at 0xCC008000) without the general MMU path
-EMSCRIPTEN_KEEPALIVE void gcw_j_gp8(u32 v)
-{
-  s_system->GetGPFifo().Write8(static_cast<u8>(v));
-}
-EMSCRIPTEN_KEEPALIVE void gcw_j_gp16(u32 v)
-{
-  s_system->GetGPFifo().Write16(static_cast<u16>(v));
-}
-EMSCRIPTEN_KEEPALIVE void gcw_j_gp32(u32 v)
-{
-  s_system->GetGPFifo().Write32(v);
-}
-EMSCRIPTEN_KEEPALIVE void gcw_j_gp64(u64 v)
-{
-  s_system->GetGPFifo().Write64(v);
-}
 // hardware registers (0xCC00xxxx with the standard mapping) straight to Dolphin's MMIO handlers
 EMSCRIPTEN_KEEPALIVE u32 gcw_j_io_r16(u32 a)
 {
-  struct B
-  {
-    ~B() {}
-  } b;
   return s_system->GetMemory().GetMMIOMapping()->Read<u16>(*s_system, a & 0x0FFFFFFF);
 }
 EMSCRIPTEN_KEEPALIVE u32 gcw_j_io_r32(u32 a)
 {
-  struct B
-  {
-    ~B() {}
-  } b;
   return s_system->GetMemory().GetMMIOMapping()->Read<u32>(*s_system, a & 0x0FFFFFFF);
 }
 EMSCRIPTEN_KEEPALIVE void gcw_j_io_w16(u32 v, u32 a)
 {
-  struct B
-  {
-    ~B() {}
-  } b;
   s_system->GetMemory().GetMMIOMapping()->Write<u16>(*s_system, a & 0x0FFFFFFF,
                                                      static_cast<u16>(v));
 }
 EMSCRIPTEN_KEEPALIVE void gcw_j_io_w32(u32 v, u32 a)
 {
-  struct B
-  {
-    ~B() {}
-  } b;
   s_system->GetMemory().GetMMIOMapping()->Write<u32>(*s_system, a & 0x0FFFFFFF, v);
 }
 EMSCRIPTEN_KEEPALIVE double gcw_j_frsqrte(double v)
@@ -294,15 +264,13 @@ EMSCRIPTEN_KEEPALIVE void gcw_j_perf(u32 cycles, u32 nls, u32 nfp)
 using HelperFn = void (*)();
 #define GCW_HELPER(f) reinterpret_cast<HelperFn>(&f)
 static const HelperFn s_helpers[] = {
-    GCW_HELPER(gcw_j_interp),  GCW_HELPER(gcw_j_r8),       GCW_HELPER(gcw_j_r16),
-    GCW_HELPER(gcw_j_r32),     GCW_HELPER(gcw_j_w8),       GCW_HELPER(gcw_j_w16),
-    GCW_HELPER(gcw_j_w32),     GCW_HELPER(gcw_j_checkexc), GCW_HELPER(gcw_j_idle),
-    GCW_HELPER(gcw_j_perf),    GCW_HELPER(gcw_j_r64),      GCW_HELPER(gcw_j_w64),
-    GCW_HELPER(gcw_j_gp8),     GCW_HELPER(gcw_j_gp16),     GCW_HELPER(gcw_j_gp32),
-    GCW_HELPER(gcw_j_gp64),    GCW_HELPER(gcw_j_io_r16),   GCW_HELPER(gcw_j_io_r32),
-    GCW_HELPER(gcw_j_io_w16),  GCW_HELPER(gcw_j_io_w32),   GCW_HELPER(gcw_j_gpcheck),
-    GCW_HELPER(gcw_j_frsqrte), GCW_HELPER(gcw_j_fres),     GCW_HELPER(gcw_j_dcbf),
-    GCW_HELPER(gcw_j_mftb)};
+    GCW_HELPER(gcw_j_interp), GCW_HELPER(gcw_j_r8),       GCW_HELPER(gcw_j_r16),
+    GCW_HELPER(gcw_j_r32),    GCW_HELPER(gcw_j_w8),       GCW_HELPER(gcw_j_w16),
+    GCW_HELPER(gcw_j_w32),    GCW_HELPER(gcw_j_checkexc), GCW_HELPER(gcw_j_idle),
+    GCW_HELPER(gcw_j_perf),   GCW_HELPER(gcw_j_r64),      GCW_HELPER(gcw_j_w64),
+    GCW_HELPER(gcw_j_io_r16), GCW_HELPER(gcw_j_io_r32),   GCW_HELPER(gcw_j_io_w16),
+    GCW_HELPER(gcw_j_io_w32), GCW_HELPER(gcw_j_gpcheck),  GCW_HELPER(gcw_j_frsqrte),
+    GCW_HELPER(gcw_j_fres),   GCW_HELPER(gcw_j_dcbf),     GCW_HELPER(gcw_j_mftb)};
 
 // Compiles one module and puts its functions "f0".."f<n-1>" into this thread's function table.
 // Writes the table indices to out[]. Returns 0 on failure.
@@ -320,10 +288,9 @@ EM_JS(int, gcw_jit_instantiate,
           if (!st.imports)
           {
             var names = [
-              'interp',   'r8',   'r16',    'r32',    'w8',     'w16',    'w32',
-              'checkexc', 'idle', 'perf',   'r64',    'w64',    'gp8',    'gp16',
-              'gp32',     'gp64', 'io_r16', 'io_r32', 'io_w16', 'io_w32', 'gpcheck',
-              'frsqrte',  'fres', 'dcbf',   'mftb'
+              'interp',   'r8',     'r16',     'r32',     'w8',   'w16',    'w32',
+              'checkexc', 'idle',   'perf',    'r64',     'w64',  'io_r16', 'io_r32',
+              'io_w16',   'io_w32', 'gpcheck', 'frsqrte', 'fres', 'dcbf',   'mftb'
             ];
             var e = {m : wasmMemory, t : wasmTable};
             for (var i = 0; i < names.length; i++)
@@ -364,6 +331,24 @@ EM_JS(int, gcw_jit_instantiate,
           return 0;
         }
       });
+
+// Whether the engine validates return_call (WebAssembly tail calls), which block chaining needs.
+EM_JS(int, gcw_jit_tailcall_supported, (), {
+  try
+  {
+    // (module (type (func)) (func (type 0) return_call 0))
+    return WebAssembly.validate(new Uint8Array([
+      0, 0x61, 0x73, 0x6d, 1, 0,  0, 0, 1, 4, 1,    0x60, 0,
+      0, 3,    2,    1,    0, 10, 6, 1, 4, 0, 0x12, 0,    0x0b
+    ])) ?
+               1 :
+               0;
+  }
+  catch (ex)
+  {
+    return 0;
+  }
+});
 
 EM_JS(void, gcw_jit_release, (int idx), {
   var st = globalThis.__gcwJit;
@@ -468,10 +453,6 @@ enum
   FN_PERF,
   FN_R64,
   FN_W64,
-  FN_GP8,
-  FN_GP16,
-  FN_GP32,
-  FN_GP64,
   FN_IO_R16,
   FN_IO_R32,
   FN_IO_W16,
@@ -488,7 +469,6 @@ class Gen
 {
 public:
   W c;
-  u32 inline_ops = 0, fallback_ops = 0;
 
   // -- tiny emit helpers
   void op(u8 o) { c.byte(o); }
@@ -571,7 +551,7 @@ public:
     used[r] = true;
     Touch(first_g, r);
     get(RL + r);
-  }                          // push gpr
+  }  // push gpr
   void A(u32 a) { I32(a); }  // push address (before the value of a store)
   void setG(u32 r, int local)
   {
@@ -666,7 +646,7 @@ public:
     cused[f] = true;
     Touch(first_c, f);
     get(CRL + f);
-  }                  // push i64
+  }  // push i64
   void setCR(u32 f)  // pop i64
   {
     if (!s_cache_cr)
@@ -789,7 +769,6 @@ public:
 
   void Fallback(const Op& o)
   {
-    fallback_ops++;
     if (o.flags & F_WRITE_PC)
     {
       WritePC(o.pc);
@@ -1464,12 +1443,6 @@ public:
     op(0x71);  // MSR.DR as 0/1
   }
 
-  static u32 Mask(u32 mb, u32 me)
-  {
-    const u32 begin = 0xFFFFFFFFu >> mb, end = 0xFFFFFFFFu << (31 - me);
-    return mb <= me ? (begin & end) : (begin | end);
-  }
-
   // effective address -> T0
   void EA_D(u32 inst)
   {
@@ -1752,7 +1725,7 @@ public:
       setG(ra, T3);
     Else();
     Fallback(o);
-    fallback_ops--;  // counted as translated: the expected format runs inline
+    // counted as translated: the expected format runs inline
     End();
     return true;
   }
@@ -1792,7 +1765,6 @@ public:
     }
     Else();
     Fallback(o);
-    fallback_ops--;
     End();
   }
 
@@ -1893,10 +1865,9 @@ public:
     c.byte(0);  // memory.fill
     Else();
     Fallback(o);
-    fallback_ops--;
     End();
   }
-  // dcbst / dcbi on plain RAM with the data cache not emulated do nothing
+  // dcbst / dcbi on plain RAM with the data cache not emulated only invalidate translated code
   void CacheNop(const Op& o, bool privileged)
   {
     EA_X(o.inst);
@@ -1912,7 +1883,9 @@ public:
     }  // MSR.PR
     If();
     Fallback(o);
-    fallback_ops--;
+    Else();
+    get(T0);
+    call(FN_DCBF);  // same as the interpreter: invalidate the translated code
     End();
   }
 
@@ -2105,7 +2078,7 @@ public:
       return true;  // andis.
     case 21:        // rlwinm
     {
-      const u32 sh = rb, m = Mask((inst >> 6) & 31, (inst >> 1) & 31);
+      const u32 sh = rb, m = MakeRotationMask((inst >> 6) & 31, (inst >> 1) & 31);
       G(rs);
       if (sh)
       {
@@ -2122,7 +2095,7 @@ public:
     }
     case 20:  // rlwimi
     {
-      const u32 sh = rb, m = Mask((inst >> 6) & 31, (inst >> 1) & 31);
+      const u32 sh = rb, m = MakeRotationMask((inst >> 6) & 31, (inst >> 1) & 31);
       G(ra);
       I32(~m);
       op(0x71);
@@ -2140,7 +2113,7 @@ public:
     }
     case 23:  // rlwnm
     {
-      const u32 m = Mask((inst >> 6) & 31, (inst >> 1) & 31);
+      const u32 m = MakeRotationMask((inst >> 6) & 31, (inst >> 1) & 31);
       G(rs);
       G(rb);
       op(0x77);
@@ -2731,7 +2704,6 @@ public:
       WriteNPC(o.pc + 4);
       Else();
       Fallback(o);
-      fallback_ops--;
       End();
       return true;
     case 83:  // mfmsr (privileged: user mode goes to the interpreter for the exception)
@@ -2741,7 +2713,6 @@ public:
       op(0x71);
       If();
       Fallback(o);
-      fallback_ops--;
       Else();
       A(addr(&s_ppc->msr));
       ld32();
@@ -3122,7 +3093,6 @@ public:
         op(0x71);
         If();
         Fallback(o);
-        fallback_ops--;
         Else();
       }
       if (sub == 339)
@@ -3345,7 +3315,6 @@ public:
   void Function(const Block& blk)
   {
     // pass 1: find the registers the block uses / writes (its code is thrown away)
-    const u32 save_inline = inline_ops, save_fallback = fallback_ops;
     lazy = s_lazy_regs && !BranchesToStart(blk);
     pass2 = false;
     std::fill(std::begin(first_g), std::end(first_g), -1);
@@ -3364,8 +3333,6 @@ public:
     std::memset(fc_used, 0, sizeof(fc_used));
     std::memset(fc_dirty, 0, sizeof(fc_dirty));
     Body(blk);
-    inline_ops = save_inline;
-    fallback_ops = save_fallback;
     std::memcpy(f_used, used, sizeof(used));
     std::memcpy(f_dirty, dirty, sizeof(dirty));
     std::memcpy(ff_used, fused, sizeof(fused));
@@ -3384,7 +3351,6 @@ public:
   }
   void Region(const std::vector<const Block*>& blocks)
   {
-    const u32 save_inline = inline_ops, save_fallback = fallback_ops;
     lazy = false;
     pass2 = false;
     std::memset(used, 0, sizeof(used));
@@ -3400,8 +3366,6 @@ public:
     std::memset(fc_used, 0, sizeof(fc_used));
     std::memset(fc_dirty, 0, sizeof(fc_dirty));
     RegionBody(blocks);
-    inline_ops = save_inline;
-    fallback_ops = save_fallback;
     std::memcpy(f_used, used, sizeof(used));
     std::memcpy(f_dirty, dirty, sizeof(dirty));
     std::memcpy(ff_used, fused, sizeof(fused));
@@ -3422,7 +3386,6 @@ public:
   };
   void RegionLazy(const std::vector<const Block*>& blocks)
   {
-    const u32 save_inline = inline_ops, save_fallback = fallback_ops;
     const u32 n = static_cast<u32>(blocks.size());
     std::vector<MemberInfo> info(n);
     region.clear();
@@ -3456,8 +3419,6 @@ public:
       std::memcpy(m.cu, cused, sizeof(cused));
       std::memcpy(m.cd, cdirty, sizeof(cdirty));
     }
-    inline_ops = save_inline;
-    fallback_ops = save_fallback;
     pass2 = true;
     c.b.clear();
     Locals();
@@ -3680,7 +3641,6 @@ public:
     }
     out[n++] = o.pc + 4;  // conditional bclr/bcctr falling through, mtmsr, sc, ...
   }
-  bool op_fb[4096] = {};  // profiling: which ops of the last block fell back to the interpreter
   void BodyOps(const Block& blk)
   {
     for (u32 i = 0; i < blk.nops; i++)
@@ -3720,11 +3680,7 @@ public:
         std::memcpy(scd, cdirty, sizeof(scd));
         const bool ok_inline = Inline(o, blk);
         direct = false;
-        if (pass2 && i < 4096)
-          op_fb[i] = !ok_inline;
-        if (ok_inline)
-          inline_ops++;
-        else
+        if (!ok_inline)
         {
           c.b.resize(mark);
           std::memcpy(dirty, sd, sizeof(sd));
@@ -3815,10 +3771,20 @@ public:
     s_ram_mask = m_system.GetMemory().GetRamMask();
     s_fast_map =
         static_cast<u32>(reinterpret_cast<uintptr_t>(m_block_cache.GetFastBlockMapFallback()));
-    s_chain = m_block_cache.GetEntryPoints() == nullptr;  // only the fallback map layout is handled
+    // only the fallback map layout is handled, and chaining needs WebAssembly tail calls
+    const bool tail_calls = gcw_jit_tailcall_supported() != 0;
+    s_chain = m_block_cache.GetEntryPoints() == nullptr && tail_calls;
+    NOTICE_LOG_FMT(DYNA_REC, "WasmJit: tail calls {}, block chaining {}",
+                   tail_calls ? "supported" : "unsupported", s_chain ? "on" : "off");
     m_reset_table = true;
   }
-  void Shutdown() override { m_block_cache.Shutdown(); }
+  void Shutdown() override
+  {
+    // destroying the live blocks hands them to OnDestroy, so that FreeEverything frees them all
+    m_block_cache.Clear();
+    FreeEverything();
+    m_block_cache.Shutdown();
+  }
   bool HandleFault(uintptr_t, SContext*) override { return false; }
 
   void ClearCache() override
@@ -4022,6 +3988,9 @@ private:
           continue;
         }
         o->func(*s_interp, UGeckoInstruction(o->inst));
+        // same order as the translated code: idle first, then leave the block on a taken branch
+        if ((f & F_IDLE) && ppc.npc == blk->start)
+          s_core_timing->Idle();
         if ((f & F_CONDEXIT) && ppc.npc != o->pc + 4)
         {
           ppc.pc = ppc.npc;
@@ -4036,8 +4005,6 @@ private:
           s_power_pc->CheckExceptions();
           return;
         }
-        if ((f & F_IDLE) && ppc.npc == blk->start)
-          s_core_timing->Idle();
       }
       if (f & (F_END | F_BROKEN))
       {
@@ -4222,7 +4189,7 @@ private:
     m.b.assign(header, header + 8);
     {
       W t;  // types
-      t.uleb(9);
+      t.uleb(8);
       auto fn = [&](std::initializer_list<u8> params, std::initializer_list<u8> results) {
         t.byte(0x60);
         t.uleb(params.size());
@@ -4239,8 +4206,7 @@ private:
       fn({0x7F, 0x7F, 0x7F}, {});  // 4: perf
       fn({0x7F}, {0x7E});          // 5: read64
       fn({0x7E, 0x7F}, {});        // 6: write64
-      fn({0x7E}, {});              // 7: gather pipe write64
-      fn({0x7C}, {0x7C});          // 8: f64 -> f64 (estimates)
+      fn({0x7C}, {0x7C});          // 7: f64 -> f64 (estimates)
       m.section(1, t);
     }
     {
@@ -4262,12 +4228,12 @@ private:
       {
         const char* name;
         u8 type;
-      } fns[FN_COUNT] = {
-          {"interp", 1},  {"r8", 2},      {"r16", 2},      {"r32", 2},    {"w8", 1},
-          {"w16", 1},     {"w32", 1},     {"checkexc", 3}, {"idle", 3},   {"perf", 4},
-          {"r64", 5},     {"w64", 6},     {"gp8", 0},      {"gp16", 0},   {"gp32", 0},
-          {"gp64", 7},    {"io_r16", 2},  {"io_r32", 2},   {"io_w16", 1}, {"io_w32", 1},
-          {"gpcheck", 3}, {"frsqrte", 8}, {"fres", 8},     {"dcbf", 0},   {"mftb", 2}};
+      } fns[FN_COUNT] = {{"interp", 1},  {"r8", 2},      {"r16", 2},    {"r32", 2},
+                         {"w8", 1},      {"w16", 1},     {"w32", 1},    {"checkexc", 3},
+                         {"idle", 3},    {"perf", 4},    {"r64", 5},    {"w64", 6},
+                         {"io_r16", 2},  {"io_r32", 2},  {"io_w16", 1}, {"io_w32", 1},
+                         {"gpcheck", 3}, {"frsqrte", 7}, {"fres", 7},   {"dcbf", 0},
+                         {"mftb", 2}};
       for (const auto& f : fns)
       {
         im.str("e");
@@ -4305,14 +4271,6 @@ private:
                                         m_reset_table, s_helpers) != 0;
     m_reset_table = false;
     CountModule(ok, batch.size());
-    if (!ok && s_chain)
-    {
-      // Chaining needs WebAssembly tail calls: translate again without chaining
-      ERROR_LOG_FMT(DYNA_REC, "WasmJit: module rejected, retrying without block chaining");
-      s_chain = false;
-      m_pending.swap(batch);
-      return;
-    }
     for (size_t i = 0; i < batch.size(); i++)
     {
       Block* blk = batch[i];
