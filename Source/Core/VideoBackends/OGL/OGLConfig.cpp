@@ -711,8 +711,14 @@ bool PopulateConfig(GLContext* m_main_gl_context)
                                                g_ogl_config.bSupportsImageLoadStore;
 
   // Background compiling is supported only when shared contexts aren't broken.
+#ifdef __EMSCRIPTEN__
+  // WebGL has no shared contexts (GLContextLR::CreateSharedContext returns null), so every worker
+  // thread would fail to start with a panic alert. Say so up front: compiles stay on this thread.
+  g_backend_info.bSupportsBackgroundCompiling = false;
+#else
   g_backend_info.bSupportsBackgroundCompiling =
       !DriverDetails::HasBug(DriverDetails::BUG_SHARED_CONTEXT_SHADER_COMPILATION);
+#endif
 
   // Program binaries are supported on GL4.1+, ARB_get_program_binary, or ES3.
   if (supports_glsl_cache)

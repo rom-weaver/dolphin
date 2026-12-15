@@ -174,11 +174,19 @@ void retro_init(void)
 // A failed boot leaves the emu thread gone and the core Uninitialized, so waits must end then.
 // Web waits also time out so the tab returns; native builds have no deadline.
 static bool s_boot_failed = false;
+#ifdef __EMSCRIPTEN__
+// The web boot starts the emu thread once, then checks on it in each retro_run instead of waiting.
+static bool s_emu_thread_started = false;
+static std::chrono::steady_clock::time_point s_boot_deadline;
+#endif
 
 void retro_deinit(void)
 {
   Libretro::g_emuthread_launched = false;
   s_boot_failed = false;
+#ifdef __EMSCRIPTEN__
+  s_emu_thread_started = false;
+#endif
   Libretro::Audio::ClearQueue();
 #ifdef PERF_TEST
   perf_cb.perf_log();
@@ -307,6 +315,34 @@ static bool WaitOrFailBoot(Core::System& system, const std::function<bool()>& do
   return true;
 }
 
+#ifdef __EMSCRIPTEN__
+enum class BootPoll
+{
+  Done,
+  Waiting,
+  Failed,
+};
+
+// One look at the emu thread, so retro_run can return and the page keeps painting while the
+// disc boots. A boot that ends or passes the deadline fails as WaitOrFailBoot would.
+static BootPoll PollOrFailBoot(Core::System& system, const std::function<bool()>& done)
+{
+  if (done())
+    return BootPoll::Done;
+  if (Core::IsUninitialized(system))
+  {
+    FailBoot(BOOT_ENDED_MESSAGE);
+    return BootPoll::Failed;
+  }
+  if (std::chrono::steady_clock::now() > s_boot_deadline)
+  {
+    FailBoot(BOOT_DEADLINE_MESSAGE);
+    return BootPoll::Failed;
+  }
+  return BootPoll::Waiting;
+}
+#endif
+
 // Expose GameCube and Wii memory maps to libretro
 static void ExposeMemoryMaps(Core::System& system)
 {
@@ -385,19 +421,38 @@ void retro_run(void)
 
   Core::System& system = Core::System::GetInstance();
 
-  if (Core::GetState(system) == Core::State::Starting &&
+#ifdef __EMSCRIPTEN__
+  const bool boot_pending = s_emu_thread_started;
+#else
+  constexpr bool boot_pending = false;
+#endif
+  if ((boot_pending || Core::GetState(system) == Core::State::Starting) &&
       !Libretro::g_emuthread_launched)
   {
     WindowSystemInfo wsi(WindowSystemType::Libretro, nullptr, nullptr, nullptr);
     if (system.IsDualCoreMode())
     {
-      Core::s_emu_thread = std::thread(Core::EmuThread,
-        std::ref(system), std::move(Core::g_boot_params), wsi);
+      if (!boot_pending)
+      {
+        Core::s_emu_thread = std::thread(Core::EmuThread,
+          std::ref(system), std::move(Core::g_boot_params), wsi);
+#ifdef __EMSCRIPTEN__
+        s_emu_thread_started = true;
+        s_boot_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+#endif
+      }
 
       // Wait until CPU thread has reached Run()
       auto& cpu_manager = system.GetCPU();
+#ifdef __EMSCRIPTEN__
+      // Check once and come back next frame, rather than block the page for the whole boot.
+      if (PollOrFailBoot(system, [&] { return cpu_manager.HasCPURunStateBeenReached(); }) !=
+          BootPoll::Done)
+        return;
+#else
       if (!WaitOrFailBoot(system, [&] { return cpu_manager.HasCPURunStateBeenReached(); }))
         return;
+#endif
     }
     else
       Core::EmuThread(system, std::move(Core::g_boot_params), wsi);
