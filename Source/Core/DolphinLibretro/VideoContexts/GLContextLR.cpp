@@ -347,6 +347,11 @@ bool GLContextLR::Initialize(const WindowSystemInfo& wsi, bool stereo, bool core
 
 void GLContextLR::Swap()
 {
+  // RetroArch registers the video callback after content load, but context_reset runs inside it
+  // and presents a first blank frame. There is nothing to hand over yet.
+  if (!Libretro::Video::video_cb)
+    return;
+
 #ifdef __EMSCRIPTEN__
   // Dolphin leaves GL_SCISSOR_TEST on with the scissor box set to the emulated framebuffer size.
   // RetroArch does not reset it. The scaled canvas draw would clip to that box, showing a zoomed
