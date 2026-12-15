@@ -222,6 +222,25 @@ endif()
 message(STATUS "Detected architecture: ${CMAKE_SYSTEM_PROCESSOR}")
 
 # Detect 64bit or 32bit
+if(EMSCRIPTEN)
+  # WebAssembly (Emscripten) build: JIT-less (CachedInterpreter), no fastmem, no native I/O backends.
+  set(ENABLE_GENERIC ON CACHE BOOL "" FORCE)
+  set(ENABLE_HEADLESS ON CACHE BOOL "" FORCE)
+  set(ENABLE_VULKAN OFF CACHE BOOL "" FORCE)
+  set(USE_MGBA OFF CACHE BOOL "" FORCE)
+  set(ENABLE_X11 OFF CACHE BOOL "" FORCE)
+  set(ENABLE_EGL OFF CACHE BOOL "" FORCE)
+  set(ENABLE_EVDEV OFF CACHE BOOL "" FORCE)
+  set(ENABLE_HWDB OFF CACHE BOOL "" FORCE)
+  set(ENABLE_BLUEZ OFF CACHE BOOL "" FORCE)
+  set(USE_SYSTEM_LIBS OFF CACHE STRING "" FORCE)
+  # zlib-ng: Emscripten reports the host as x86, so skip its hand-written x86 code paths.
+  set(WITH_OPTIM OFF CACHE BOOL "" FORCE)
+  add_compile_options(-pthread)
+  add_link_options(-pthread)
+  add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include \"${CMAKE_SOURCE_DIR}/CMake/EmscriptenCompat.h\">")
+endif()
+
 # CMake doesn't provide a simple way to determine 32bit or 64bit
 # If we ever support a architecture that is 64bit with 32bit pointers then this'll break
 # Of course the chances of that are slim(x32?) so who cares
@@ -800,7 +819,7 @@ if(ENABLE_CUBEB)
   add_definitions(-DHAVE_CUBEB)
 endif()
 
-if(NOT ANDROID AND NOT IOS AND NOT WEBOS AND NOT NINTENDO_SWITCH2)
+if(NOT ANDROID AND NOT IOS AND NOT WEBOS AND NOT NINTENDO_SWITCH2 AND NOT EMSCRIPTEN)
   dolphin_find_optional_system_library(LibUSB Externals/libusb)
   add_definitions(-D__LIBUSB__)
 endif()
@@ -821,7 +840,7 @@ dolphin_find_optional_system_library(MBEDTLS Externals/mbedtls 2.28)
 
 dolphin_find_optional_system_library(CURL Externals/curl)
 
-if(NOT ANDROID AND NOT IOS AND NOT NINTENDO_SWITCH2)
+if(NOT ANDROID AND NOT IOS AND NOT NINTENDO_SWITCH2 AND NOT EMSCRIPTEN)
   dolphin_find_optional_system_library(HIDAPI Externals/hidapi)
 endif()
 

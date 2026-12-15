@@ -208,6 +208,16 @@ static void SetRegionFreeFallback(const BootParameters& boot_params)
 
 } // namespace Libretro
 
+#ifdef __EMSCRIPTEN__
+// No hardware context means the frontend will never call context_reset, so bring up the
+// Null/Software backend here, the way a context reset would, before the first retro_run.
+static void BringUpContextlessBackend()
+{
+  if (Libretro::Video::hw_render.context_type == RETRO_HW_CONTEXT_NONE)
+    Libretro::Video::ContextReset();
+}
+#endif
+
 bool retro_load_game(const struct retro_game_info* game)
 {
   Libretro::ResetDiskControlState();
@@ -385,7 +395,8 @@ bool retro_load_game(const struct retro_game_info* game)
             core::CPU_CORE,
             static_cast<int>(PowerPC::DefaultCPUCore()))));
 
-#if defined(_DEBUG) || defined(__SWITCH2__)
+#if defined(_DEBUG) || defined(__SWITCH2__) || defined(__EMSCRIPTEN__)
+  // Emscripten: no shared-memory aliasing or guard pages, fastmem cannot work.
   Config::SetBase(Config::MAIN_FASTMEM, false);
   Config::SetBase(Config::MAIN_FASTMEM_ARENA, false);
 #else
@@ -835,6 +846,10 @@ bool retro_load_game(const struct retro_game_info* game)
     Libretro::reload_cheats_from_ini();
     Libretro::generate_cht_from_ini(filename_str);
   }
+
+#ifdef __EMSCRIPTEN__
+  BringUpContextlessBackend();
+#endif
 
   return true;
 }

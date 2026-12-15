@@ -30,7 +30,7 @@ target_compile_definitions(sfml-system PUBLIC SFML_STATIC)
 target_include_directories(sfml-system PUBLIC SFML/include PRIVATE SFML/src)
 target_include_directories(sfml-network PUBLIC SFML/include PRIVATE SFML/src)
 
-if(LIBRETRO AND NINTENDO_SWITCH2)
+if(LIBRETRO AND (NINTENDO_SWITCH2 OR EMSCRIPTEN))
   set(sfml_config "${CMAKE_CURRENT_SOURCE_DIR}/SFML/include/SFML/Config.hpp")
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${sfml_config}")
   file(READ "${sfml_config}" sfml_config_contents)
@@ -41,15 +41,25 @@ if(LIBRETRO AND NINTENDO_SWITCH2)
     message(FATAL_ERROR "SFML Config.hpp platform detection has changed")
   endif()
 
-  set(sfml_switch_platform [=[
+  if(EMSCRIPTEN)
+    set(sfml_extra_platform [=[
+#elif defined(__EMSCRIPTEN__)
+
+#define SFML_SYSTEM_LINUX
+
+#elif defined(__unix__)
+]=])
+  else()
+    set(sfml_extra_platform [=[
 #elif defined(__LIBRETRO__) && defined(__SWITCH2__)
 
 #define SFML_SYSTEM_SWITCH
 
 #elif defined(__unix__)
 ]=])
-  string(STRIP "${sfml_switch_platform}" sfml_switch_platform)
-  string(REPLACE "${sfml_platform_branch}" "${sfml_switch_platform}"
+  endif()
+  string(STRIP "${sfml_extra_platform}" sfml_extra_platform)
+  string(REPLACE "${sfml_platform_branch}" "${sfml_extra_platform}"
     sfml_config_contents "${sfml_config_contents}")
 
   file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/include/SFML")

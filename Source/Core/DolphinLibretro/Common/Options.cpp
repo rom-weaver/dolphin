@@ -871,7 +871,7 @@ static struct retro_core_option_v2_definition option_defs[] = {
     CATEGORY_GFX_SETTINGS,
     {
       { "Hardware", "Hardware" },
-  #if defined(_DEBUG) || defined(DEBUGFAST)
+  #if defined(_DEBUG) || defined(DEBUGFAST) || defined(__EMSCRIPTEN__)
       { "Software", "Software Renderer" },
       { "Null",     "Null Renderer" },
   #endif
