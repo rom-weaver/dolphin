@@ -7,9 +7,9 @@
 #include "Common/CommonTypes.h"
 #include "Core/HW/GCMemcard/GCMemcardBase.h"
 
-// Memory card A backed by a static buffer that the frontend reads and writes as
-// RETRO_MEMORY_SAVE_RAM. The frontend loads its .srm into the buffer before the EXI device is
-// created; the card is formatted in place only when the buffer holds no card (all 0x00 or 0xFF).
+// Memory card A, backed by a static buffer the frontend reads and writes as RETRO_MEMORY_SAVE_RAM.
+// The frontend loads its .srm into the buffer before the EXI device is created.
+// It formats in place only when the buffer holds no card (all 0x00 or 0xFF).
 class LibretroMemoryCard : public MemoryCardBase
 {
 public:

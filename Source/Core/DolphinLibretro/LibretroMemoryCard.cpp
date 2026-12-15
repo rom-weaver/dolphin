@@ -23,8 +23,8 @@ constexpr u32 CARD_SIZE_BYTES = CARD_SIZE_MBITS * Memcard::MBIT_TO_BLOCKS * Memc
 std::array<u8, CARD_SIZE_BYTES> s_card_data;
 
 // Serializes card writes against clears, formatting and save states. The frontend reads
-// s_card_data through a raw pointer and cannot take it, so a save taken mid-write may hold a
-// partial write; the next save is complete.
+// s_card_data through a raw pointer without taking this lock. A save taken mid-write can hold a
+// partial write. The next save is complete.
 std::mutex s_card_mutex;
 
 bool IsInBounds(u32 address, s32 length)
@@ -32,8 +32,8 @@ bool IsInBounds(u32 address, s32 length)
   return length >= 0 && static_cast<u64>(address) + static_cast<u64>(length) <= CARD_SIZE_BYTES;
 }
 
-// The save RAM holds no card before the frontend loads a .srm: all 0x00 or all 0xFF. Any other
-// content is a card, even a damaged one, and is kept as-is so no saves on it are erased.
+// Before a .srm loads, the save RAM holds no card: all 0x00 or all 0xFF. Any other content is a
+// card, even a damaged one. It is kept as-is so no saves on it are erased.
 bool HasNoCard()
 {
   const u8 first = s_card_data.front();

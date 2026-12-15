@@ -136,7 +136,7 @@ CEXIMemoryCard::CEXIMemoryCard(Core::System& system, const Slot slot, bool gci_f
 #if defined(__EMSCRIPTEN__) && defined(__LIBRETRO__)
   if (slot == Slot::A)
   {
-    // Slot A lives in the frontend's save RAM, so the frontend persists it as the .srm.
+    // Slot A lives in the frontend's save RAM, which the frontend persists as the .srm.
     m_memory_card = std::make_unique<LibretroMemoryCard>(slot, header_data.m_encoding != 0);
   }
   else if (gci_folder)

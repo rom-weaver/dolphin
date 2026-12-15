@@ -1,8 +1,10 @@
-// Core --pre-js: keeps IDBFS autoPersist mounts from deleting their IndexedDB files when unmounted.
-// EmulatorJS 4.2.3 unmounts /data/saves on beforeunload while IDBFS still has a persist queued. That
-// persist then reconciles against the emptied path and deletes every stored save (the file is lost
-// whenever the delete commits before the page dies). Unmounting here writes the mount's current files
-// to IndexedDB from a snapshot taken first, and a persist for an unmounted mount does nothing.
+// Core --pre-js: keeps autoPersist mounts of Emscripten's IndexedDB filesystem (IDBFS) from losing
+// files on unmount.
+// EmulatorJS 4.2.3 unmounts /data/saves on beforeunload while IDBFS still has a persist queued.
+// That persist then reconciles against the emptied path and deletes every stored save.
+// The file is lost when the delete commits first.
+// Unmounting writes the mount's files to IndexedDB from a snapshot taken first.
+// Later persists for that mount do nothing.
 Module['preRun'] = [].concat(Module['preRun'] || [], () => {
   const unmountedMounts = new WeakSet();
   const syncfs = IDBFS.syncfs;

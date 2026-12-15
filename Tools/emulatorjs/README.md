@@ -162,23 +162,41 @@ The smoke prints these counts and fails when the JIT translates no block or reje
 
 ## Memory card
 
-In the web build, slot A is a 2 MiB (251-block) card held in a static buffer in the core (`LibretroMemoryCard`).
-The core exposes the buffer as `RETRO_MEMORY_SAVE_RAM`, so EmulatorJS stores it as `<game>.srm` in its IndexedDB-backed
-`/data/saves` and loads it before the game runs. Native libretro builds keep the stock card files and report no save RAM.
-The core creates the card when emulation starts, after the frontend has loaded the `.srm`.
-It formats the buffer (SJIS for NTSC-J discs, ANSI otherwise) only when the buffer holds no card at all (all 0x00 or all 0xFF).
-Any other content is kept as-is, even with a damaged header, so a bad checksum never erases the saves on it; games report the damaged card themselves.
+In the web build, slot A is a 2 MiB (251-block) card.
+It lives in a static buffer in the core (`LibretroMemoryCard`).
 Slot B keeps the stock memory card behavior.
+Native libretro builds keep the stock card files and report no save RAM.
 
-`EXPECT_SAVE=1` (0 or 1) makes `boot-test.mjs` read the save through `EJS_emulator.gameManager.getSaveFile()`,
-require 2 MiB with valid header checksums, wait until EmulatorJS has written the save to IndexedDB, dispatch `beforeunload` so EmulatorJS's own exit handler runs,
-require IndexedDB to still hold the same bytes 3 s later (every run, so a missing guard always fails), do a plain
-`page.reload()` and require the same bytes back. `SAVE_RELOADS=<n>` (default 1) repeats the reload.
+The core exposes the buffer as `RETRO_MEMORY_SAVE_RAM`.
+EmulatorJS saves it as `<game>.srm` in IndexedDB's `/data/saves`.
+EmulatorJS loads the file before the game runs.
+The core creates the card when emulation starts, after the frontend has loaded the `.srm`.
 
-EmulatorJS 4.2.3 unmounts `/data/saves` on `beforeunload`, and the IDBFS persist queued by its own final save then
-reconciles against the emptied path and deletes every stored save, so a reload or tab close lost the card whenever the
-delete committed first. `idbfs-keep-saves.js` (a core `--pre-js`) makes `FS.unmount` of an autoPersist IDBFS mount write
-the mount's files to IndexedDB from a snapshot taken before the unmount and turns later persists for that mount into no-ops.
+The core formats the buffer only if it holds no card (all 0x00 or 0xFF).
+It uses Shift JIS for NTSC-J discs and Windows-1252 otherwise.
+Any other content stays as-is, even with a damaged header.
+Games report that card themselves.
+A bad checksum never erases saves.
+
+`EXPECT_SAVE=1` (0 or 1) makes `boot-test.mjs` check the save.
+It reads the save through `EJS_emulator.gameManager.getSaveFile()` and requires 2 MiB with valid header checksums.
+It waits until EmulatorJS has written the save to IndexedDB.
+It dispatches `beforeunload`, so EmulatorJS's exit handler runs.
+
+IndexedDB must still hold the same bytes 3 s later.
+The check runs every time, so a missing guard always fails.
+It then does a plain `page.reload()` and requires the same bytes.
+`SAVE_RELOADS=<n>` (default 1) repeats the reload.
+
+EmulatorJS 4.2.3 unmounts `/data/saves` on `beforeunload`.
+Its final save queues a persist in Emscripten's IndexedDB filesystem (IDBFS).
+The persist then reconciles against the emptied path.
+That deletes every stored save.
+A reload or tab close then loses the card whenever the delete commits first.
+
+`idbfs-keep-saves.js` (a core `--pre-js`) fixes this.
+Its `FS.unmount` wrapper writes the mount's files to IndexedDB from a snapshot taken first.
+Later persists for that mount do nothing.
 
 ## Worker crashes and audio
 
