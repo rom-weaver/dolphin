@@ -54,6 +54,12 @@ std::mutex ProgramShaderCache::s_pipeline_program_lock;
 static std::string s_glsl_header;
 static std::atomic<u64> s_shader_counter{0};
 static thread_local bool s_is_shared_context = false;
+// Where compiles and links started on this thread go unchecked; see DeferredCheckScope.
+static thread_local PendingCompiles* s_deferred_checks = nullptr;
+
+#ifndef GL_COMPLETION_STATUS_KHR
+#define GL_COMPLETION_STATUS_KHR 0x91B1
+#endif
 
 static std::string GetGLSLVersionString()
 {
@@ -356,6 +362,13 @@ GLuint ProgramShaderCache::CompileSingleShader(GLenum type, std::string_view cod
   glShaderSource(result, num_strings, src.data(), src_sizes.data());
   glCompileShader(result);
 
+  // Asking for the result waits for the compile, so leave it for the caller to check later.
+  if (s_deferred_checks)
+  {
+    s_deferred_checks->shaders.emplace_back(result, type);
+    return result;
+  }
+
   if (!CheckShaderCompileResult(result, type, code))
   {
     // Don't try to use this shader
@@ -561,6 +574,20 @@ void ProgramShaderCache::InvalidateLastProgram()
   CurrentProgram = 0;
 }
 
+PipelineProgram* ProgramShaderCache::AddProgramReference(PipelineProgram* prog)
+{
+  prog->reference_count++;
+  // Another work item is still linking this program: record it too, or wait for it here.
+  if (prog->link_pending)
+  {
+    if (s_deferred_checks)
+      s_deferred_checks->programs.push_back(prog);
+    else
+      FinishPendingProgram(prog);
+  }
+  return prog;
+}
+
 PipelineProgram* ProgramShaderCache::GetPipelineProgram(const GLVertexFormat* vertex_format,
                                                         const OGLShader* vertex_shader,
                                                         const OGLShader* geometry_shader,
@@ -575,10 +602,7 @@ PipelineProgram* ProgramShaderCache::GetPipelineProgram(const GLVertexFormat* ve
     std::lock_guard guard{s_pipeline_program_lock};
     auto iter = s_pipeline_programs.find(key);
     if (iter != s_pipeline_programs.end())
-    {
-      iter->second->reference_count++;
-      return iter->second.get();
-    }
+      return AddProgramReference(iter->second.get());
   }
 
   std::unique_ptr<PipelineProgram> prog = std::make_unique<PipelineProgram>();
@@ -639,7 +663,13 @@ PipelineProgram* ProgramShaderCache::GetPipelineProgram(const GLVertexFormat* ve
     if (!s_is_shared_context && vao != s_last_VAO)
       glBindVertexArray(s_last_VAO);
 
-    if (!CheckProgramLinkResult(prog->shader.glprogid,
+    // Asking for the link status waits for the link. Leave the check, and the program variables,
+    // which need a linked program, to FinishPendingProgram.
+    if (s_deferred_checks)
+    {
+      prog->link_pending = true;
+    }
+    else if (!CheckProgramLinkResult(prog->shader.glprogid,
                                 vertex_shader ? vertex_shader->GetSource() : std::string_view{},
                                 geometry_shader ? geometry_shader->GetSource() : std::string_view{},
                                 pixel_shader ? pixel_shader->GetSource() : std::string_view{}))
@@ -656,13 +686,15 @@ PipelineProgram* ProgramShaderCache::GetPipelineProgram(const GLVertexFormat* ve
   {
     // Destroy this program, and use the one which was created first.
     prog->shader.Destroy();
-    iter->second->reference_count++;
-    return iter->second.get();
+    return AddProgramReference(iter->second.get());
   }
 
   // Set program variables on the shader which will be returned.
   // This is only needed for drivers which don't support binding layout.
-  prog->shader.SetProgramVariables();
+  if (prog->link_pending)
+    s_deferred_checks->programs.push_back(prog.get());
+  else
+    prog->shader.SetProgramVariables();
 
   // If this is a shared context, ensure we sync before we return the program to
   // the main thread. If we don't do this, some driver can lock up (e.g. AMD).
@@ -671,6 +703,66 @@ PipelineProgram* ProgramShaderCache::GetPipelineProgram(const GLVertexFormat* ve
 
   auto ip = s_pipeline_programs.emplace(key, std::move(prog));
   return ip.first->second.get();
+}
+
+ProgramShaderCache::DeferredCheckScope::DeferredCheckScope(PendingCompiles* pending)
+    : m_previous(s_deferred_checks)
+{
+  s_deferred_checks = pending;
+}
+
+ProgramShaderCache::DeferredCheckScope::~DeferredCheckScope()
+{
+  s_deferred_checks = m_previous;
+}
+
+bool ProgramShaderCache::ArePendingCompilesComplete(const PendingCompiles& pending)
+{
+  // A program's link only completes once its shaders have compiled.
+  for (const PipelineProgram* prog : pending.programs)
+  {
+    GLint complete = GL_TRUE;
+    if (prog->link_pending)
+      glGetProgramiv(prog->shader.glprogid, GL_COMPLETION_STATUS_KHR, &complete);
+    if (complete == GL_FALSE)
+      return false;
+  }
+  for (const auto& [shader, type] : pending.shaders)
+  {
+    GLint complete = GL_TRUE;
+    glGetShaderiv(shader, GL_COMPLETION_STATUS_KHR, &complete);
+    if (complete == GL_FALSE)
+      return false;
+  }
+  return true;
+}
+
+void ProgramShaderCache::FinishPendingCompiles(PendingCompiles& pending)
+{
+  // A shader that fails to compile was already handed to its owner. Any program it is linked into
+  // fails to link, and FinishPendingProgram deletes that program, so draws with it do nothing.
+  for (const auto& [shader, type] : pending.shaders)
+    CheckShaderCompileResult(shader, type, {});
+  for (PipelineProgram* prog : pending.programs)
+    FinishPendingProgram(prog);
+  pending = {};
+}
+
+void ProgramShaderCache::FinishPendingProgram(PipelineProgram* prog)
+{
+  if (!prog->link_pending)
+    return;
+
+  prog->link_pending = false;
+  if (CheckProgramLinkResult(prog->shader.glprogid, {}, {}, {}))
+  {
+    prog->shader.SetProgramVariables();
+    return;
+  }
+
+  // Its pipeline was already handed out, so it can't become null as a failed synchronous link's
+  // does. Binding program 0 makes its draws do nothing instead of drawing with the last program.
+  prog->shader.Destroy();
 }
 
 void ProgramShaderCache::ReleasePipelineProgram(PipelineProgram* prog)
@@ -964,5 +1056,47 @@ void SharedContextAsyncShaderCompiler::WorkerThreadExit(void* param)
   GLContext* context = static_cast<GLContext*>(param);
   context->ClearCurrent();
   delete context;
+}
+
+void ParallelCompileAsyncShaderCompiler::QueueOnCallingThread(WorkItemPtr item)
+{
+  PendingCompiles pending;
+  {
+    ProgramShaderCache::DeferredCheckScope scope(&pending);
+    item->Compile();
+  }
+
+  if (pending.empty())
+    AddCompletedWorkItem(std::move(item));
+  else
+    m_started_items.push_back({std::move(item), std::move(pending)});
+}
+
+void ParallelCompileAsyncShaderCompiler::PollCallingThreadWork(bool wait)
+{
+  // Items retrieved later may queue new ones, but never while this runs.
+  std::vector<StartedItem> still_started;
+  for (StartedItem& started : m_started_items)
+  {
+    if (!wait && !ProgramShaderCache::ArePendingCompilesComplete(started.pending))
+    {
+      still_started.push_back(std::move(started));
+      continue;
+    }
+
+    ProgramShaderCache::FinishPendingCompiles(started.pending);
+    AddCompletedWorkItem(std::move(started.item));
+  }
+  m_started_items = std::move(still_started);
+}
+
+bool ParallelCompileAsyncShaderCompiler::HasCallingThreadWork() const
+{
+  return !m_started_items.empty();
+}
+
+void ParallelCompileAsyncShaderCompiler::ClearCallingThreadWork()
+{
+  m_started_items.clear();
 }
 }  // namespace OGL

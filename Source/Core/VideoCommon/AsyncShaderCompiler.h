@@ -67,6 +67,19 @@ protected:
   virtual bool WorkerThreadInitWorkerThread(void* param);
   virtual void WorkerThreadExit(void* param);
 
+  // With no worker threads, work items run on the thread that queues them. A backend whose
+  // compiles can finish in the background without a thread (e.g. KHR_parallel_shader_compile)
+  // overrides these to start an item when it is queued and hand it over once it has finished.
+  // The default compiles each item when it is queued.
+  virtual void QueueOnCallingThread(WorkItemPtr item);
+  // Hands every started item that has finished to AddCompletedWorkItem. With wait set, it waits
+  // for all of them, so that none is left started.
+  virtual void PollCallingThreadWork(bool wait) {}
+  virtual bool HasCallingThreadWork() const { return false; }
+  virtual void ClearCallingThreadWork() {}
+
+  void AddCompletedWorkItem(WorkItemPtr item);
+
 private:
   void WorkerThreadEntryPoint(void* param);
   void WorkerThreadRun();

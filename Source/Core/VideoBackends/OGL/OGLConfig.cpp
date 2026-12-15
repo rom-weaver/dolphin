@@ -26,6 +26,10 @@
 #include "DolphinLibretro/Common/Options.h"
 #endif
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten/html5.h>
+#endif
+
 namespace OGL
 {
 void InitDriverInfo()
@@ -715,7 +719,13 @@ bool PopulateConfig(GLContext* m_main_gl_context)
   // WebGL has no shared contexts (GLContextLR::CreateSharedContext returns null), so every worker
   // thread would fail to start with a panic alert. Say so up front: compiles stay on this thread.
   g_backend_info.bSupportsBackgroundCompiling = false;
+  // Compiles can still finish without blocking this thread: start them and poll for completion.
+  // Enabling the extension is what makes the browser report completion.
+  const EMSCRIPTEN_WEBGL_CONTEXT_HANDLE web_context = emscripten_webgl_get_current_context();
+  g_ogl_config.bSupportsParallelShaderCompile =
+      web_context && emscripten_webgl_enable_extension(web_context, "KHR_parallel_shader_compile");
 #else
+  g_ogl_config.bSupportsParallelShaderCompile = false;
   g_backend_info.bSupportsBackgroundCompiling =
       !DriverDetails::HasBug(DriverDetails::BUG_SHARED_CONTEXT_SHADER_COMPILATION);
 #endif

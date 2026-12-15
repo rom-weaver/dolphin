@@ -55,6 +55,8 @@ struct VideoConfig
 {
   bool bIsES;
   bool bSupportsGLPinnedMemory;
+  // KHR_parallel_shader_compile: compile results can be polled without blocking.
+  bool bSupportsParallelShaderCompile;
   bool bSupportsGLSync;
   bool bSupportsGLBaseVertex;
   bool bSupportsGLBufferStorage;
