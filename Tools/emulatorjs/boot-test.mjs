@@ -456,7 +456,10 @@ try {
   const romUrl = `/roms/${encodeURIComponent(basename(romFile))}`;
   const optionParams = coreOptions.map(([key, value]) => `&opt.${encodeURIComponent(key)}=${encodeURIComponent(value)}`).join('');
   await page.goto(`${baseUrl}/?core=${encodeURIComponent(core)}&rom=${encodeURIComponent(romUrl)}${optionParams}`);
-  await page.waitForFunction(() => window.crossOriginIsolated === true, null, { timeout: 5000 });
+  // Fixed when the document is created, so one read after load is enough; a timed wait flaked on a busy host.
+  if (!(await page.evaluate(() => window.crossOriginIsolated))) {
+    throw new Error('page is not cross-origin isolated (check the COOP/COEP headers)');
+  }
   await page.waitForFunction(() => window.ejsGameStarted === true, null, { timeout: BOOT_TIMEOUT_MS });
   console.log(`peak browser RSS until game start ${(peakRssKb / 1024).toFixed(0)} MiB`);
   await page.waitForTimeout(SETTLE_MS);
