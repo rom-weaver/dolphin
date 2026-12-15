@@ -9,11 +9,15 @@
 //        (a Null video option, e.g. dolphin_renderer=Null, skips the blank-screenshot check)
 //      RUN_SECONDS=<n> keeps running n seconds after game start (default 0: off). Fails on any page
 //        error (except the Wake Lock denial) or when the frame count does not advance.
-//        Also logs the max lag of a 50 ms timer as a responsiveness diagnostic.
+//        Also logs the max lag of a 50 ms timer as a responsiveness diagnostic, and the frames per second.
+//      REFERENCE_PNG=<file> fails when the canvas screenshot differs from this image: both images are
+//        averaged into 8x6 blocks, and the mean absolute difference of the R, G and B block values (0-255)
+//        must not exceed REFERENCE_MAX_DIFF (default 20). A different image size fails.
+//      FAIL_ON_GL_ERRORS=1 fails when any console message contains "WebGL:", "GL_INVALID" or "INVALID_"
 import { spawn } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -64,6 +68,20 @@ for (const pair of (process.env.CORE_OPTIONS ?? '').split(',').filter(Boolean)) 
   }
   coreOptions.push([pair.slice(0, index), pair.slice(index + 1)]);
 }
+const referencePng = process.env.REFERENCE_PNG ? resolve(process.env.REFERENCE_PNG) : null;
+if (referencePng && !existsSync(referencePng)) {
+  console.error(`error: REFERENCE_PNG not found: ${referencePng}`);
+  process.exit(2);
+}
+const REFERENCE_MAX_DIFF = Number(process.env.REFERENCE_MAX_DIFF ?? 20);
+if (!Number.isFinite(REFERENCE_MAX_DIFF) || REFERENCE_MAX_DIFF < 0) {
+  console.error(`usage error: REFERENCE_MAX_DIFF must be a non-negative number, got "${process.env.REFERENCE_MAX_DIFF}"`);
+  process.exit(2);
+}
+const REFERENCE_BLOCKS_ACROSS = 8;
+const REFERENCE_BLOCKS_DOWN = 6;
+const failOnGlErrors = process.env.FAIL_ON_GL_ERRORS === '1';
+const GL_ERROR_PATTERN = /WebGL:|GL_INVALID|INVALID_/;
 const nullVideo = coreOptions.some(([, value]) => value === 'Null');
 const IGNORED_PAGE_ERRORS = [/Wake Lock/i];
 
@@ -149,6 +167,50 @@ async function countDistinctColors(browser, png) {
   return count;
 }
 
+// Mean absolute R, G, B difference (0-255) between the block averages of two PNGs, or null when
+// their sizes differ.
+async function blockMeanDifference(browser, pngA, pngB) {
+  const page = await browser.newPage();
+  const difference = await page.evaluate(async ([base64A, base64B, blocksAcross, blocksDown]) => {
+    const readPixels = async (base64) => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${base64}`;
+      await image.decode();
+      const canvas = new OffscreenCanvas(image.width, image.height);
+      const context = canvas.getContext('2d');
+      context.drawImage(image, 0, 0);
+      return { width: image.width, height: image.height, data: context.getImageData(0, 0, image.width, image.height).data };
+    };
+    const [a, b] = [await readPixels(base64A), await readPixels(base64B)];
+    if (a.width !== b.width || a.height !== b.height) return null;
+    // Compare block averages so animation (scrolling floor, rotating cube) and filtering differences
+    // between renderers do not dominate, while cropping, zoom and misplacement still do.
+    const blockMeans = ({ width, height, data }) => {
+      const cellWidth = Math.ceil(width / blocksAcross);
+      const cellHeight = Math.ceil(height / blocksDown);
+      const sums = new Float64Array(blocksAcross * blocksDown * 3);
+      const counts = new Float64Array(blocksAcross * blocksDown);
+      for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+          const block = Math.floor(y / cellHeight) * blocksAcross + Math.floor(x / cellWidth);
+          const offset = (y * width + x) * 4;
+          sums[block * 3] += data[offset];
+          sums[block * 3 + 1] += data[offset + 1];
+          sums[block * 3 + 2] += data[offset + 2];
+          counts[block] += 1;
+        }
+      }
+      return sums.map((sum, i) => sum / counts[Math.floor(i / 3)]);
+    };
+    const [meansA, meansB] = [blockMeans(a), blockMeans(b)];
+    let sum = 0;
+    for (let i = 0; i < meansA.length; i++) sum += Math.abs(meansA[i] - meansB[i]);
+    return sum / meansA.length;
+  }, [pngA.toString('base64'), pngB.toString('base64'), REFERENCE_BLOCKS_ACROSS, REFERENCE_BLOCKS_DOWN]);
+  await page.close();
+  return difference;
+}
+
 // Passes when the context runs, its clock advances, and sample batches keep arriving.
 // `peak` is logged for diagnosis only and is not asserted.
 async function checkAudio(page) {
@@ -183,7 +245,7 @@ async function runSoak(page, pageErrors) {
   await page.waitForTimeout(RUN_SECONDS * 1000);
   const frameAfter = await readFrame();
   const lag = await page.evaluate(() => window.timerLag);
-  console.log(`soak ${RUN_SECONDS}s: frames ${frameBefore} -> ${frameAfter}; 50 ms timer max lag ${Math.round(lag.max)} ms over ${lag.ticks} ticks`);
+  console.log(`soak ${RUN_SECONDS}s: frames ${frameBefore} -> ${frameAfter} (${((frameAfter - frameBefore) / RUN_SECONDS).toFixed(1)} fps); 50 ms timer max lag ${Math.round(lag.max)} ms over ${lag.ticks} ticks`);
   let ok = true;
   const errors = pageErrors.filter((text) => !IGNORED_PAGE_ERRORS.some((pattern) => pattern.test(text)));
   if (errors.length) {
@@ -242,9 +304,22 @@ try {
   const screenshot = await page.locator('#game canvas').first().screenshot({ path: join(outDir, 'screenshot.png') });
   const distinctColors = await countDistinctColors(browser, screenshot);
   console.log(`game started; distinct colors in screenshot: ${distinctColors}`);
+  const canvasSize = await page.evaluate(() => {
+    const canvas = document.querySelector('#game canvas');
+    return `${canvas.width}x${canvas.height} (css ${canvas.clientWidth}x${canvas.clientHeight})`;
+  });
+  console.log(`canvas buffer ${canvasSize}`);
   exitCode = distinctColors >= MIN_DISTINCT_COLORS || nullVideo ? 0 : 1;
   if (exitCode) console.error('screenshot looks blank');
   if (expectAudio && !(await withDeadline(checkAudio(page), CHECK_DEADLINE_MS, 'audio check'))) exitCode = 1;
+  if (referencePng) {
+    const difference = await blockMeanDifference(browser, screenshot, await readFile(referencePng));
+    console.log(`reference ${referencePng}: block mean difference ${difference?.toFixed(3) ?? 'size mismatch'} (max ${REFERENCE_MAX_DIFF})`);
+    if (difference === null || difference > REFERENCE_MAX_DIFF) {
+      console.error('screenshot does not match the reference');
+      exitCode = 1;
+    }
+  }
   if (RUN_SECONDS > 0 && !(await withDeadline(runSoak(page, pageErrors), RUN_SECONDS * 1000 + CHECK_DEADLINE_MS, 'run'))) {
     exitCode = 1;
   }
@@ -254,6 +329,11 @@ try {
   await browser?.contexts()[0]?.pages()[0]?.screenshot({ path: join(outDir, 'failure.png') }).catch(() => {});
 } finally {
   await writeFile(join(outDir, 'console.log'), `${consoleLines.join('\n')}\n`);
+  const glErrors = consoleLines.filter((line) => GL_ERROR_PATTERN.test(line));
+  if (failOnGlErrors && glErrors.length) {
+    console.error(`${glErrors.length} GL error messages in the console, first:\n${glErrors.slice(0, 5).join('\n')}`);
+    exitCode = 1;
+  }
   await browser?.close();
   server.child.removeAllListeners('exit');
   server.child.kill();

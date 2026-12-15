@@ -78,7 +78,14 @@ Exits non-zero if the game-start event does not fire or the screenshot is blank.
 `SYSTEM_ZIP=<file>` and `CORE_OPTIONS=key=value,key=value` pass the system zip and core options to the page
 (any option value `Null` skips the blank-screenshot check). `RUN_SECONDS=<n>` (default 0, off) keeps the page
 running n seconds after game start. It fails on any page error except the Wake Lock denial. It also fails
-when the emulator frame count does not advance or page timers stop. It logs the max lag of a 50 ms timer.
+when the emulator frame count does not advance or page timers stop. It logs the frames per second and the max lag
+of a 50 ms timer.
+`REFERENCE_PNG=<file>` compares the canvas screenshot with a reference image. The metric is the mean absolute
+difference over the R, G and B values of 8x6 block averages of both images (0-255 scale), so moving objects and
+filtering differences count little while cropping, zoom and misplacement count a lot. It fails above
+`REFERENCE_MAX_DIFF` (default 20) or when the image sizes differ. The test DOL animates, so references are
+approximate: `reference/gxtest-software.png` is the Software renderer's frame of gxtest.dol at 1024x768. `FAIL_ON_GL_ERRORS=1` fails when any console message contains
+`WebGL:`, `GL_INVALID` or `INVALID_`.
 
 Dolphin gate run:
 
