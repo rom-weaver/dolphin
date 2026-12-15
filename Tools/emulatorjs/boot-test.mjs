@@ -2,17 +2,19 @@
 // Boots a ROM with a locally built core in headless Chromium through EmulatorJS.
 // Checks that the game-start event fires and the canvas is not blank.
 // usage: boot-test.mjs <core> <rom-file> <out-dir>
-// EXPECT_BOOT_FAILURE=1 (0 or 1) is a regression mode for a disc that cannot boot: it passes only when the
-//      page reports a boot failure (window.EJS_dolphinBootFailure or a DOLPHIN_BOOT_FAILED console line) within
-//      BOOT_FAILURE_WINDOW_MS of the game-start event, shows the same text in EmulatorJS's on-page message, and still answers afterwards. It fails when the game starts normally or nothing
-//      is reported. The audio, volume, JIT, save, reference, GL error, soak and key checks do not apply, so
-//      setting any of them with it is a usage error.
+// EXPECT_BOOT_FAILURE=1 (0 or 1) is a regression mode for a disc that cannot boot.
+//      The report is window.EJS_dolphinBootFailure or a DOLPHIN_BOOT_FAILED console line.
+//      A report passes only before game start or within BOOT_FAILURE_WINDOW_MS after it.
+//      The on-page message must show the same text. The page must still answer afterwards.
+//      It fails when the game starts normally or nothing is reported.
+//      The audio, volume, WebAssembly JIT, save, reference, OpenGL error, soak and key checks
+//      do not apply, so setting any of them with it is a usage error.
 // env: EXPECT_AUDIO=1 also requires a running AudioContext and a stream of sample batches,
 //      EJS_DATA_DIR (required), PLAYWRIGHT_DIR (dir containing node_modules/playwright), BOOT_TIMEOUT_MS
 //      SYSTEM_ZIP=<file> served at /system.zip and extracted into the RetroArch system dir
 //      CORE_OPTIONS=key=value,key=value core options set as EJS_defaultOptions
-//        (an option value Null skips the blank-screenshot check only when the core declares Null for that
-//        option, as a debug build does; RetroArch drops undeclared values, so a release build runs Hardware)
+//        (a Null value skips the blank-screenshot check only when the core declares Null for that option.
+//        A debug build does. RetroArch drops undeclared values, so a release build runs Hardware.)
 //      RUN_SECONDS=<n> keeps running n seconds after game start (default 0: off). Fails on any page
 //        error (except the Wake Lock denial) or when the frame count does not advance.
 //        Also logs the max lag of a 50 ms timer as a responsiveness diagnostic, and the frames per second.
@@ -147,7 +149,7 @@ if (expectBootFailure) {
     process.exit(2);
   }
 }
-// The core gives up 30 s after its first retro_run; the other 30 s cover a slow runner delaying the report.
+// The core gives up 30 s after its first retro_run; the window is twice that.
 const BOOT_FAILURE_WINDOW_MS = 60000;
 const BOOT_FAILURE_POLL_MS = 250;
 const BOOT_FAILURE_LINE = /^\[error\] DOLPHIN_BOOT_FAILED: (.*)$/;
@@ -358,7 +360,7 @@ function readDeclaredCoreOptions(page) {
   });
 }
 
-// True when a CORE_OPTIONS entry asks for Null video and the core lists Null for that key.
+// True when a CORE_OPTIONS entry sets Null and the core lists Null for that key.
 // A core that does not list the value never runs it, so the blank check must stay on.
 async function isNullVideoDeclared(page) {
   const wanted = coreOptions.filter(([, value]) => value === 'Null');
@@ -373,7 +375,7 @@ async function isNullVideoDeclared(page) {
   return isDeclared;
 }
 
-// Users see the message EmulatorJS displays (.ejs_message), so it must be on the page with the reported text.
+// Users see EmulatorJS's on-page message (.ejs_message). It must show the reported text.
 async function showsMessage(page, message) {
   const squash = (text) => text.replace(/\s+/g, ' ').trim();
   try {
@@ -391,10 +393,7 @@ async function showsMessage(page, message) {
 }
 
 // Waits for the boot failure report, then checks the page shows it and still answers.
-// The report is the page flag or the console line; each poll of the flag has its own deadline
-// because a frozen page never answers. The window starts at EmulatorJS's game start, since the core's own
-// 30 s deadline starts at its first retro_run, right after that. If the report comes before the game start
-// event it is accepted at once, and BOOT_TIMEOUT_MS bounds a page that neither starts nor reports.
+// The window starts at game start; a report before that is accepted at once.
 async function checkBootFailure(page, pageStart) {
   const readReport = () => withDeadline(page.evaluate(() => window.EJS_dolphinBootFailure ?? null), CHECK_DEADLINE_MS, 'boot failure flag read').catch(() => null);
   const consoleMessage = () => consoleLines.map((line) => BOOT_FAILURE_LINE.exec(line)?.[1]).find(Boolean);
@@ -607,8 +606,9 @@ async function waitForPersistedSave(page) {
 // Runs EmulatorJS's beforeunload handler and requires IndexedDB to keep the save.
 // The check needs the idbfs-keep-saves.js pre-js.
 async function checkSaveSurvivesExit(page) {
-  // The handler runs once here, as on a user's reload. EmulatorJS runs it only while `started`, so
-  // clearing that keeps the real reload from unmounting the already unmounted folder and throwing.
+  // The handler runs once here, as on a user's reload.
+  // EmulatorJS runs the handler only while `started` is set.
+  // Clearing it stops the real reload from unmounting the folder a second time.
   await page.evaluate(() => {
     window.dispatchEvent(new Event('beforeunload'));
     window.EJS_emulator.started = false;
@@ -716,7 +716,7 @@ function withDeadline(promise, ms, label) {
   return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
 }
 
-// The page listener stays across reloads, so this also catches page errors on the reloaded pages.
+// The page listener stays across reloads, so it also catches errors on the reloaded pages.
 async function checkSaveAndErrors(page) {
   const firstError = pageErrors.length;
   const saved = await withDeadline(checkSave(page), SAVE_RELOADS * (SAVE_PERSIST_MS + BOOT_TIMEOUT_MS) + CHECK_DEADLINE_MS, 'save check');
@@ -757,9 +757,10 @@ async function runGameChecks(page, browser) {
 
 await mkdir(outDir, { recursive: true });
 const server = startServer(dirname(resolve(romFile)));
-// Firefox has no WebGL2 in plain headless mode: run it under xvfb-run with LIBGL_ALWAYS_SOFTWARE=1 and
-// force WebGL on. media.cubeb.sandbox=false turns off sandboxed audio IPC, which fails here; under xvfb
-// the AudioContext still stays suspended.
+// Firefox has no WebGL2 in plain headless mode.
+// Run it under xvfb-run with LIBGL_ALWAYS_SOFTWARE=1 and force WebGL on.
+// media.cubeb.sandbox=false turns off sandboxed audio IPC, which fails here.
+// Under xvfb the AudioContext still stays suspended.
 const FIREFOX_PREFS = {
   'webgl.force-enabled': true,
   'webgl.enable-webgl2': true,

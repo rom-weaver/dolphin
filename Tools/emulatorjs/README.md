@@ -116,16 +116,17 @@ Exits non-zero if the game-start event does not fire or the screenshot is blank.
 Volume 0, volume 0.5 and mute read back 0, 0.5 and 0.
 It also checks that the core's buffer sources connect to that gain.
 It also checks that the gain connects to the output.
-The test page sets `window.EJS_disableLocalStorage = true` (core options from `EJS_defaultOptions` need it), so EmulatorJS saves no
-settings there: volume and mute reset to their defaults on every reload. A page that keeps settings keeps them across reloads.
+The test page sets `window.EJS_disableLocalStorage = true`, which core options from `EJS_defaultOptions` need.
+EmulatorJS then saves no settings there, so volume and mute reset on every reload.
+A page that keeps settings keeps them across reloads.
 With no buffer sources, it reports routing as unverified instead of failing.
 `EXPECT_AUDIO_PEAK=1` (with `EXPECT_AUDIO=1`) also requires a nonzero sample peak.
 The title must make sound; gxtest is silent. `KEYS=wait=2000,ArrowDown,z` presses keys after game start
 (EmulatorJS maps Enter to Start, arrows to the D-pad, `z` to A and `x` to B).
 The run ends with `peak browser RSS`, the process tree sampled every 0.5 s (also printed at game start).
 `SYSTEM_ZIP=<file>` and `CORE_OPTIONS=key=value,key=value` pass the system zip and core options to the page
-(an option value `Null` skips the blank-screenshot check only when the core declares `Null` for that
-option, as a debug build does; a release build does not, see [Boot failures](#boot-failures)). The declared values come from
+(a `Null` value skips the blank-screenshot check only when the core declares `Null` for that option.
+A debug build does; a release build does not, see [Boot failures](#boot-failures)). The declared values come from
 `EJS_emulator.gameManager.getCoreOptions()`, EmulatorJS 4.2.3's core option list. `RUN_SECONDS=<n>` (default 0, off) keeps the page
 running n seconds after game start. It fails on any page error except the Wake Lock denial. It also fails
 when the emulator frame count does not advance or page timers stop. It logs the frames per second and the max lag
@@ -153,10 +154,11 @@ BROWSER=firefox FIREFOX_EXECUTABLE=/path/to/firefox LIBGL_ALWAYS_SOFTWARE=1 \
   xvfb-run -a Tools/emulatorjs/boot-test.mjs <name> <rom-file> <out-dir>
 ```
 
-The harness sets the prefs `webgl.force-enabled`, `webgl.enable-webgl2` and `media.cubeb.sandbox=false`
-and the `media.autoplay.*` prefs. Observed with these prefs under xvfb: the AudioContext still stays `suspended`
-(no sample batches, no buffer sources), so `EXPECT_AUDIO=1` fails under Firefox. Firefox reports WebGL problems as `WebGL warning:`
-lines; the GL error match covers them.
+The harness sets the prefs `webgl.force-enabled`, `webgl.enable-webgl2` and `media.cubeb.sandbox=false`,
+and the `media.autoplay.*` prefs.
+With these prefs under xvfb, the AudioContext still stays `suspended` (no sample batches, no buffer sources).
+So `EXPECT_AUDIO=1` fails under Firefox.
+Firefox reports WebGL problems as `WebGL warning:` lines, which the OpenGL error match covers.
 
 `EXPECT_JIT=1` fails unless the WebAssembly JIT (`dolphin_cpu_core=6`, the web default) is alive. It reads the
 core's `gcw_jit_stat` counters (modules installed, blocks translated, modules rejected) from the page and waits up to
@@ -165,8 +167,8 @@ The counters live in shared memory, so the check does not depend on which pthrea
 (a busy CPU thread cannot answer `worker.evaluate`). Accepted values are 0 (default) and 1.
 The Node smoke (`Tools/emscripten/smoke`) applies the same rule when the CPU core is 6.
 
-Dolphin gate run (Hardware renderer, the one a release build runs; omit `EXPECT_AUDIO` under Firefox, where the
-AudioContext stays suspended under xvfb even with the harness prefs; the volume check then reports routing as unverified):
+Dolphin gate run (Hardware renderer, the one a release build runs).
+Under Firefox, omit `EXPECT_AUDIO` (see [Firefox](#firefox)); the volume check then reports routing as unverified:
 
 ```sh
 EJS_DATA_DIR=... PLAYWRIGHT_DIR=... SYSTEM_ZIP=$OUT_DIR/dolphin-sys.zip \
@@ -178,12 +180,16 @@ EJS_DATA_DIR=... PLAYWRIGHT_DIR=... SYSTEM_ZIP=$OUT_DIR/dolphin-sys.zip \
 ### Boot failure regression
 
 `EXPECT_BOOT_FAILURE=1` (0 or 1) checks that a disc that cannot boot is reported.
-It passes only when `window.EJS_dolphinBootFailure` is set or the console shows a `DOLPHIN_BOOT_FAILED: ` line within
-60 s of the game-start event, shows the same text in EmulatorJS's on-page message (`.ejs_message`, read from the DOM), and the page still answers afterwards.
-The core gives up 30 s after its first `retro_run`, which follows game start; the second 30 s absorbs a slow runner.
-A page that neither starts nor reports fails after `BOOT_TIMEOUT_MS`. It fails, with the cause, when the game starts normally or nothing is
-reported (a frozen page, or a core without the report). The audio, volume, JIT, save, reference, GL error, soak and key
-settings do not apply: combining any of them with this mode is a usage error (exit 2).
+The report is `window.EJS_dolphinBootFailure` or a `DOLPHIN_BOOT_FAILED: ` console line.
+A report passes only before game start or within 60 s after it.
+The on-page message (`.ejs_message`, read from the DOM) must show the same text.
+The page must still answer afterwards.
+The core gives up 30 s after its first `retro_run`, which follows game start; the window is twice that.
+A page that neither starts nor reports fails after `BOOT_TIMEOUT_MS`.
+The mode fails, with the cause, when the game starts normally or nothing is reported.
+A frozen page or a core without the report counts as nothing reported.
+The audio, volume, WebAssembly JIT, save, reference, OpenGL error, soak and key settings do not apply.
+Combining any of them with this mode is a usage error (exit 2).
 
 A small bad disc needs no real game: a sparse GameCube image with the magic `0xC2339F3D` at 0x1C, a game ID, and zeros
 elsewhere. Write it in a scratch directory:
@@ -261,9 +267,11 @@ IndexedDB must still hold the same bytes 3 s later.
 The check runs every time, so a missing guard always fails.
 It then does a plain `page.reload()` and requires the same bytes.
 `SAVE_RELOADS=<n>` (default 1) repeats the reload.
-It also fails on any page error raised from the start of the save check through the reloads, other than the Wake Lock denial.
-EmulatorJS's exit handler runs once per reload: the check clears `EJS_emulator.started` after running it, so the real
-reload does not run it again on the unmounted folder.
+It also fails on any page error from the save check through the reloads.
+The Wake Lock denial is ignored.
+EmulatorJS's exit handler runs once per reload.
+The check clears `EJS_emulator.started` after running it.
+The real reload then does not run it again on the unmounted folder.
 
 EmulatorJS 4.2.3 unmounts `/data/saves` on `beforeunload`.
 Its final save queues a persist in Emscripten's IndexedDB filesystem (IDBFS).
