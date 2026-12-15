@@ -6,6 +6,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { dirname, normalize, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
+import { outDir } from './paths.mjs';
 
 const toolsDir = dirname(fileURLToPath(import.meta.url));
 const MIME_TYPES = {
@@ -43,14 +44,24 @@ const TEST_PAGE = `<!doctype html>
 <script src="/loader.js"></script>
 `;
 
-const { values } = parseArgs({
-  options: {
-    port: { type: 'string', default: '8080' },
-    'data-dir': { type: 'string', default: process.env.EJS_DATA_DIR },
-    'cores-dir': { type: 'string', default: process.env.OUT_DIR },
-    'rom-dir': { type: 'string', default: process.env.EJS_ROM_DIR },
-  },
-});
+let values;
+try {
+  ({ values } = parseArgs({
+    options: {
+      port: { type: 'string', default: '8080' },
+      'data-dir': { type: 'string', default: process.env.EJS_DATA_DIR },
+      'cores-dir': { type: 'string', default: outDir },
+      'rom-dir': { type: 'string', default: process.env.EJS_ROM_DIR },
+    },
+  }));
+} catch (error) {
+  console.error(`error: ${error.message.split('\n')[0]}`);
+  process.exit(2);
+}
+if (!/^\d+$/.test(values.port) || Number(values.port) > 65535) {
+  console.error(`error: --port must be an integer from 0 to 65535, got "${values.port}"`);
+  process.exit(2);
+}
 
 const dataDir = values['data-dir'];
 if (!dataDir) {
@@ -58,7 +69,7 @@ if (!dataDir) {
   process.exit(2);
 }
 const overlayDirs = [
-  values['cores-dir'] || resolve(toolsDir, '../../.cache/agents/emulatorjs'),
+  values['cores-dir'],
   dataDir,
 ].map((dir) => resolve(dir));
 const romDir = values['rom-dir'] ? resolve(values['rom-dir']) : null;
@@ -84,7 +95,7 @@ async function findFile(urlPath) {
   return null;
 }
 
-const server = createServer(async (request, response) => {
+async function handle(request, response) {
   const { pathname } = new URL(request.url, 'http://localhost');
   let decodedPath;
   try {
@@ -106,6 +117,19 @@ const server = createServer(async (request, response) => {
   response
     .writeHead(200, { ...ISOLATION_HEADERS, 'Content-Type': MIME_TYPES[extension] ?? 'application/octet-stream', 'Cache-Control': 'no-store' })
     .end(await readFile(file));
+}
+
+const server = createServer((request, response) => {
+  handle(request, response).catch((error) => {
+    console.error(`request ${request.url} failed: ${error.message}`);
+    if (!response.headersSent) response.writeHead(500, ISOLATION_HEADERS);
+    response.end('internal error');
+  });
+});
+
+server.on('error', (error) => {
+  console.error(`error: cannot listen on port ${values.port}: ${error.message}`);
+  process.exit(2);
 });
 
 server.listen(Number(values.port), '127.0.0.1', () => {

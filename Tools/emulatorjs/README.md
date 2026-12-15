@@ -4,8 +4,9 @@ Packages a libretro core archive for EmulatorJS 4.2.3 and serves a test page.
 Requires `mise` (emsdk 3.1.74), `7z`, `git`, and `node`.
 
 Pinned RetroArch: `EmulatorJS/RetroArch` at `31ccb892522a7b0e914dc71731f0834c6495a218`
-(set in `env.sh`). Output goes to `<repo>/.cache/agents/emulatorjs` (`OUT_DIR`); clones go to
-`DEPS_DIR` (default `~/.cache/agents/scratch/dolphin-emulatorjs-design/deps`).
+(set in `env.sh`). Output goes to `OUT_DIR` (default `${XDG_CACHE_HOME:-$HOME/.cache}/dolphin-emulatorjs/out`); clones go to
+`DEPS_DIR` (default `${XDG_CACHE_HOME:-$HOME/.cache}/dolphin-emulatorjs/deps`). Both defaults live in
+`paths.mjs`, outside the repository; set `OUT_DIR` / `DEPS_DIR` to override.
 
 ## Build and package a core
 
@@ -48,3 +49,8 @@ Audio uses the rwebaudio driver (`AUDIO=rwebaudio`, default); `AUDIO=none` build
 `patches/retroarch-rwebaudio-emulatorjs.patch` is applied to the RetroArch build tree by
 `build-core.sh`: it compiles `rwebaudio.c` under `EMULATORJS=1` and adds the missing
 `platform_emscripten_get_browser`. `EXPECT_AUDIO=1` makes `boot-test.mjs` check the audio path.
+
+Limits: EmulatorJS 4.2.3 drives the volume slider, mute, the click-to-resume prompt, and audio
+capture only through OpenAL (`Module.AL`), so with the rwebaudio default those controls do nothing.
+Upstream RetroArch's `Makefile.emulatorjs` warns that rwebaudio can freeze pages and is weak on
+Firefox and iOS.

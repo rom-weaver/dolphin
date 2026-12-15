@@ -7,8 +7,9 @@ RETROARCH_URL=${RETROARCH_URL:-https://github.com/EmulatorJS/RetroArch.git}
 RETROARCH_COMMIT=${RETROARCH_COMMIT:-31ccb892522a7b0e914dc71731f0834c6495a218}
 EMSDK_VERSION=${EMSDK_VERSION:-3.1.74}
 
-DEPS_DIR=${DEPS_DIR:-$HOME/.cache/agents/scratch/dolphin-emulatorjs-design/deps}
-OUT_DIR=${OUT_DIR:-$REPO_ROOT/.cache/agents/emulatorjs}
+# Defaults live in paths.mjs (outside the repo); DEPS_DIR / OUT_DIR env overrides win.
+DEPS_DIR=$(node "$TOOLS_DIR/paths.mjs" deps)
+OUT_DIR=$(node "$TOOLS_DIR/paths.mjs" out)
 
 # Runs a command with the emsdk version EmulatorJS 4.2.3 cores are built with.
 emsdk_run() {

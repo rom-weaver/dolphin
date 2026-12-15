@@ -11,7 +11,7 @@ usage() {
   exit 2
 }
 [ $# -eq 2 ] || usage
-archive=$(realpath "$1")
+archive=$(realpath -m "$1")
 name=$2
 [ -f "$archive" ] || die "archive not found: $archive"
 case "$name" in
@@ -22,8 +22,7 @@ PTHREAD_POOL_SIZE=${PTHREAD_POOL_SIZE:-32}
 STACK_SIZE=${STACK_SIZE:-134217728}
 INITIAL_HEAP=${INITIAL_HEAP:-536870912}
 HAVE_CHD=${HAVE_CHD:-0}
-# HAVE_AL=1 makes the RetroArch Makefile force ASYNC=1 (asyncify), so audio uses rwebaudio
-# (patches/retroarch-rwebaudio-emulatorjs.patch builds it under EMULATORJS). AUDIO=none disables audio.
+# HAVE_AL=1 makes the RetroArch Makefile force ASYNC=1 (asyncify), so it stays off; audio comes from rwebaudio (patches/retroarch-rwebaudio-emulatorjs.patch builds it under EMULATORJS). AUDIO=none disables audio.
 HAVE_AL=${HAVE_AL:-0}
 AUDIO=${AUDIO:-rwebaudio}
 case "$AUDIO" in

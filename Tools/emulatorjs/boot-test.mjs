@@ -5,6 +5,7 @@
 // env: EXPECT_AUDIO=1 also requires a running AudioContext and a stream of sample batches,
 //      EJS_DATA_DIR (required), PLAYWRIGHT_DIR (dir containing node_modules/playwright), BOOT_TIMEOUT_MS
 import { spawn } from 'node:child_process';
+import { existsSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, basename, join, resolve } from 'node:path';
@@ -20,11 +21,23 @@ if (!playwrightDir) {
   console.error('error: set PLAYWRIGHT_DIR to a directory whose node_modules contains playwright');
   process.exit(2);
 }
+if (!process.env.EJS_DATA_DIR) {
+  console.error('error: set EJS_DATA_DIR to the EmulatorJS 4.2.3 "data" directory');
+  process.exit(2);
+}
 const BOOT_TIMEOUT_MS = Number(process.env.BOOT_TIMEOUT_MS ?? 120000);
+if (!Number.isFinite(BOOT_TIMEOUT_MS) || BOOT_TIMEOUT_MS <= 0) {
+  console.error(`usage error: BOOT_TIMEOUT_MS must be a positive number, got "${process.env.BOOT_TIMEOUT_MS}"`);
+  process.exit(2);
+}
+if (!existsSync(romFile) || !statSync(romFile).isFile()) {
+  console.error(`error: ROM not found: ${romFile}`);
+  process.exit(2);
+}
 const MIN_DISTINCT_COLORS = 2;
 const SETTLE_MS = 3000;
 const AUDIO_WINDOW_MS = 2500;
-const MIN_AUDIO_ADVANCE_SEC = 2;
+const MIN_AUDIO_ADVANCE_SEC = 1.5;
 const expectAudio = process.env.EXPECT_AUDIO === '1';
 
 // Records every AudioContext and the sample buffers the core creates on it.
@@ -108,6 +121,7 @@ async function countDistinctColors(browser, png) {
 }
 
 // Passes when the context runs, its clock advances, and sample batches keep arriving.
+// `peak` is logged for diagnosis only and is not asserted.
 async function checkAudio(page) {
   const before = await page.evaluate(readAudioProbe);
   await page.waitForTimeout(AUDIO_WINDOW_MS);
@@ -116,7 +130,7 @@ async function checkAudio(page) {
   console.log(`audio after:  ${JSON.stringify(after)}`);
   const isLive =
     after.state === 'running' &&
-    after.currentTime - before.currentTime >= MIN_AUDIO_ADVANCE_SEC - 0.5 &&
+    after.currentTime - before.currentTime >= MIN_AUDIO_ADVANCE_SEC &&
     after.batches > before.batches &&
     after.frames > before.frames;
   if (!isLive) console.error('audio path is not live');
@@ -153,6 +167,7 @@ try {
   if (exitCode) console.error('screenshot looks blank');
   if (expectAudio && !(await checkAudio(page))) exitCode = 1;
 } catch (error) {
+  exitCode = 1;
   console.error(`boot failed: ${error.message}`);
   await browser?.contexts()[0]?.pages()[0]?.screenshot({ path: join(outDir, 'failure.png') }).catch(() => {});
 } finally {
