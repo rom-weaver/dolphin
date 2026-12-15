@@ -7,6 +7,9 @@
 #include <libretro.h>
 #include <string>
 #include <thread>
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 
 #include <fstream>
 #include <vector>
@@ -253,26 +256,64 @@ void retro_reset(void)
   Core::System::GetInstance().GetProcessorInterface().ResetButton_Tap();
 }
 
+static constexpr const char* BOOT_ENDED_MESSAGE =
+    "Dolphin could not start this game. The disc image may be damaged or not a GameCube game; "
+    "the log has details.";
+#ifdef __EMSCRIPTEN__
+static constexpr const char* BOOT_DEADLINE_MESSAGE =
+    "Dolphin did not finish starting this game within 30 seconds.";
+#endif
+
+// On web the frontend queue is cleared by SHUTDOWN, so the message goes to EmulatorJS's own
+// display. EJS_dolphinBootFailure and the "DOLPHIN_BOOT_FAILED" console line tell the page.
+static void ShowBootFailureOnPage([[maybe_unused]] const char* reason)
+{
+#ifdef __EMSCRIPTEN__
+  MAIN_THREAD_EM_ASM(
+      {
+        const message = UTF8ToString($0);
+        window.EJS_dolphinBootFailure = message;
+        console.error('DOLPHIN_BOOT_FAILED: ' + message);
+        const emulator = window.EJS_emulator;
+        if (!emulator || !emulator.displayMessage)
+          return;
+        emulator.displayMessage(message, 60000);
+        emulator.msgElem.style.background = 'rgba(0, 0, 0, 0.85)';
+      },
+      reason);
+#endif
+}
+
 static void FailBoot(const char* reason)
 {
   s_boot_failed = true;
   ERROR_LOG_FMT(BOOT, "{}", reason);
   Libretro::Log::DoLogFrontEnd(RETRO_LOG_ERROR, reason, 8000);
+  ShowBootFailureOnPage(reason);
   Libretro::environ_cb(RETRO_ENVIRONMENT_SHUTDOWN, nullptr);
 }
 
-// Waits for the emu thread; on a failed or stuck boot reports it and returns false.
+// Waits for the emu thread. A boot that ended is reported and returns false. On web a wait that
+// never ends freezes the tab, so it also gets a deadline; native builds wait as long as it takes.
 static bool WaitOrFailBoot(Core::System& system, const std::function<bool()>& done)
 {
-  constexpr auto TIMEOUT = std::chrono::seconds(30);
-  const auto deadline = std::chrono::steady_clock::now() + TIMEOUT;
+#ifdef __EMSCRIPTEN__
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+#endif
   while (!done())
   {
-    if (Core::IsUninitialized(system) || std::chrono::steady_clock::now() > deadline)
+    if (Core::IsUninitialized(system))
     {
-      FailBoot("Dolphin could not start this game. The disc image is invalid or unsupported.");
+      FailBoot(BOOT_ENDED_MESSAGE);
       return false;
     }
+#ifdef __EMSCRIPTEN__
+    if (std::chrono::steady_clock::now() > deadline)
+    {
+      FailBoot(BOOT_DEADLINE_MESSAGE);
+      return false;
+    }
+#endif
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
   return true;
