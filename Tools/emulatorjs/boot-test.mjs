@@ -105,6 +105,12 @@ if (!['chromium', 'firefox'].includes(browserName)) {
   console.error(`usage error: BROWSER must be chromium or firefox, got "${browserName}"`);
   process.exit(2);
 }
+// Playwright drives only its own Firefox build, so point this at Playwright's firefox binary.
+const firefoxExecutable = process.env.FIREFOX_EXECUTABLE;
+if (browserName === 'firefox' && (!firefoxExecutable || !existsSync(firefoxExecutable))) {
+  console.error("usage error: BROWSER=firefox needs FIREFOX_EXECUTABLE=<path to Playwright's firefox binary>");
+  process.exit(2);
+}
 const nullVideo = coreOptions.some(([, value]) => value === 'Null');
 const IGNORED_PAGE_ERRORS = [/Wake Lock/i];
 
@@ -259,7 +265,7 @@ async function checkAudio(page) {
 async function checkJit(page) {
   const readStats = () => page.evaluate(() => {
     const stat = window.EJS_emulator?.Module?._gcw_jit_stat;
-    return stat ? [0, 1, 2, 3].map((which) => stat(which)) : null;
+    return stat ? [0, 1, 2, 3, 4].map((which) => stat(which)) : null;
   });
   const deadline = Date.now() + JIT_WINDOW_MS;
   let stats = await readStats();
@@ -271,8 +277,8 @@ async function checkJit(page) {
     console.error('JIT check: the core has no gcw_jit_stat export');
     return false;
   }
-  const [jits, modules, blocks, rejected] = stats;
-  console.log(`WasmJit: ${jits} instance(s), ${modules} module(s), ${blocks} block(s) translated, ${rejected} module(s) rejected`);
+  const [jits, modules, blocks, rejected, chaining] = stats;
+  console.log(`WasmJit: ${jits} instance(s), ${modules} module(s), ${blocks} block(s) translated, ${rejected} module(s) rejected, chaining ${chaining ? 'on' : 'off'}`);
   if (modules === 0 || blocks === 0 || rejected !== 0) {
     console.error('JIT check failed: expected translated modules and no rejected module');
     return false;
@@ -339,12 +345,7 @@ const FIREFOX_PREFS = {
 };
 function launchBrowser() {
   if (browserName === 'firefox') {
-    const executablePath = process.env.FIREFOX_EXECUTABLE;
-    if (!executablePath || !existsSync(executablePath)) {
-      console.error('error: BROWSER=firefox needs FIREFOX_EXECUTABLE=<path to the firefox binary>');
-      process.exit(2);
-    }
-    return firefox.launch({ headless: true, executablePath, firefoxUserPrefs: FIREFOX_PREFS });
+    return firefox.launch({ headless: true, executablePath: firefoxExecutable, firefoxUserPrefs: FIREFOX_PREFS });
   }
   return chromium.launch({
     headless: true,
