@@ -107,6 +107,12 @@ if (!['0', '1'].includes(expectSaveValue)) {
   process.exit(2);
 }
 const expectSave = expectSaveValue === '1';
+const saveReloadsValue = process.env.SAVE_RELOADS ?? '1';
+const SAVE_RELOADS = Number(saveReloadsValue);
+if (!Number.isInteger(SAVE_RELOADS) || SAVE_RELOADS < 1) {
+  console.error(`usage error: SAVE_RELOADS must be a positive integer, got "${saveReloadsValue}"`);
+  process.exit(2);
+}
 const JIT_WINDOW_MS = 30000;
 const GL_ERROR_PATTERN = /WebGL( warning| error)?:|GL_INVALID|INVALID_/;
 const browserName = process.env.BROWSER ?? 'chromium';
@@ -297,11 +303,9 @@ async function checkJit(page) {
 
 const MEMORY_CARD_BYTES = 2 * 1024 * 1024;
 const MEMORY_CARD_HEADER_BYTES = 0x1fc;
-const MEMORY_CARD_BLOCK_BYTES = 0x2000;
 const MEMORY_CARD_SIZE_MBITS = 0x10;
 const SAVE_PERSIST_MS = 15000;
 const EXIT_SETTLE_MS = 3000;
-const SAVE_RELOADS = Number(process.env.SAVE_RELOADS ?? 1);
 
 // Returns why a memory card image is not a valid formatted 251-block card, or null.
 // The header checksums are the additive and inverse 16-bit sums over the first 0x1fc bytes.
