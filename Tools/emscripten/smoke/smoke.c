@@ -3,6 +3,7 @@
 // Usage: node smoke.js <system-dir> <save-dir> <game.dol> [frames]
 #include <libretro.h>
 
+#include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -42,6 +43,17 @@ static bool env_cb(unsigned cmd, void* data)
   case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
     ((struct retro_log_callback*)data)->log = log_cb;
     return true;
+  case RETRO_ENVIRONMENT_GET_VARIABLE:
+  {
+    // Headless: no GL, so ask for the Null video backend (Options.h gfx_settings::RENDERER).
+    struct retro_variable* var = (struct retro_variable*)data;
+    if (var->key && strcmp(var->key, "dolphin_renderer") == 0)
+    {
+      var->value = "Null";
+      return true;
+    }
+    return false;  // everything else keeps its default
+  }
   case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
   case RETRO_ENVIRONMENT_SET_PERFORMANCE_LEVEL:
   case RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS:
@@ -51,7 +63,7 @@ static bool env_cb(unsigned cmd, void* data)
   case RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO:
     return true;
   default:
-    return false;  // no hw render, no options, no vfs, no variables
+    return false;  // no hw render, no vfs
   }
 }
 
@@ -87,7 +99,18 @@ int main(int argc, char** argv)
   }
   g_system_dir = argv[1];
   g_save_dir = argv[2];
-  const int frames = argc > 4 ? atoi(argv[4]) : 300;
+  int frames = 300;
+  if (argc > 4)
+  {
+    char* end;
+    const long n = strtol(argv[4], &end, 10);
+    if (end == argv[4] || *end != '\0' || n < 1 || n > INT_MAX)
+    {
+      fprintf(stderr, "usage: %s <system-dir> <save-dir> <game> [frames >= 1]\n", argv[0]);
+      return 2;
+    }
+    frames = (int)n;
+  }
 
   struct retro_system_info info;
   memset(&info, 0, sizeof(info));
@@ -126,6 +149,12 @@ int main(int argc, char** argv)
   fflush(stdout);
   retro_unload_game();
   retro_deinit();
+  // Null video draws nothing, so audio is the liveness signal.
+  if (g_audio_frames == 0)
+  {
+    fputs("SMOKE FAILED: no audio frames were produced\n", stderr);
+    _exit(1);
+  }
   puts("SMOKE OK");
   fflush(stdout);
   // Skip static destructors/atexit: the core is never torn down in the browser, and wasm atexit

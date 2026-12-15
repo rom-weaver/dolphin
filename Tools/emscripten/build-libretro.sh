@@ -1,11 +1,12 @@
 #!/bin/bash
-# Builds the Dolphin libretro core for WebAssembly (Emscripten, pthreads) and merges every static
-# library into <build-dir>/dolphin_libretro_emscripten.a, the way EmulatorJS's ejs-build
-# `cmakeBuildThreads` does.
+# Builds the Dolphin libretro core for WebAssembly (Emscripten, pthreads) and merges the
+# static libraries into <build-dir>/dolphin_libretro_emscripten.a, skipping the Catch2 and
+# gtest/gmock test libraries.
 #
 # Usage: Tools/emscripten/build-libretro.sh <build-dir>
 # Env:   EMSDK_VERSION (default 3.1.74), JOBS (default nproc), BUILD_TYPE (default Release)
-# Without emcmake on PATH the script re-executes itself under `mise exec emsdk@$EMSDK_VERSION`.
+# When EMSDK is unset and emcmake does not run, the script re-executes itself under
+# `mise exec emsdk@$EMSDK_VERSION`.
 set -euo pipefail
 
 EMSDK_VERSION="${EMSDK_VERSION:-3.1.74}"

@@ -152,9 +152,11 @@ private:
   u8* m_backing = nullptr;
   size_t m_backing_size = 0;
 #endif
+#ifndef __EMSCRIPTEN__  // Emscripten maps m_backing only.
   int m_shm_fd = 0;
   void* m_reserved_region = nullptr;
   std::size_t m_reserved_region_size = 0;
+#endif
 #endif
 };
 

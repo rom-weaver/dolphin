@@ -238,7 +238,6 @@ if(EMSCRIPTEN)
   set(WITH_OPTIM OFF CACHE BOOL "" FORCE)
   add_compile_options(-pthread)
   add_link_options(-pthread)
-  include_directories("${CMAKE_SOURCE_DIR}/Externals/SFML/SFML/include")
   add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include \"${CMAKE_SOURCE_DIR}/CMake/EmscriptenCompat.h\">")
 endif()
 

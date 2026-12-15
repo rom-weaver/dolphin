@@ -208,6 +208,16 @@ static void SetRegionFreeFallback(const BootParameters& boot_params)
 
 } // namespace Libretro
 
+#ifdef __EMSCRIPTEN__
+// No hardware context means the frontend will never call context_reset, so bring up the
+// Null/Software backend here, the way a context reset would, before the first retro_run.
+static void BringUpContextlessBackend()
+{
+  if (Libretro::Video::hw_render.context_type == RETRO_HW_CONTEXT_NONE)
+    Libretro::Video::ContextReset();
+}
+#endif
+
 bool retro_load_game(const struct retro_game_info* game)
 {
   Libretro::ResetDiskControlState();
@@ -730,14 +740,12 @@ bool retro_load_game(const struct retro_game_info* game)
   Libretro::Video::Init();
   // The hardware renderer was asked for and no hardware context was granted (e.g. no GLES 3): fail the load so the
   // frontend reports it, rather than run on the null backend behind a black screen.
-#ifndef __EMSCRIPTEN__  // Emscripten: keep going on the Null backend (set by Video::Init) without a hw context.
   if (Libretro::Options::GetCached<std::string>(Libretro::Options::gfx_settings::RENDERER) == "Hardware" &&
       Libretro::Video::hw_render.context_type == RETRO_HW_CONTEXT_NONE)
   {
     ERROR_LOG_FMT(VIDEO, "No hardware render context was granted; refusing to load");
     return false;
   }
-#endif
   WindowSystemInfo wsi(WindowSystemType::Libretro, nullptr, nullptr, nullptr);
   VideoBackendBase::PopulateBackendInfo(wsi);
   NOTICE_LOG_FMT(VIDEO, "Using GFX backend: {}", Config::Get(Config::MAIN_GFX_BACKEND));
@@ -840,10 +848,7 @@ bool retro_load_game(const struct retro_game_info* game)
   }
 
 #ifdef __EMSCRIPTEN__
-  // No hardware context means the frontend will never call context_reset, so bring up the
-  // Null/Software backend here, the way a context reset would, before the first retro_run.
-  if (Libretro::Video::hw_render.context_type == RETRO_HW_CONTEXT_NONE)
-    Libretro::Video::ContextReset();
+  BringUpContextlessBackend();
 #endif
 
   return true;
