@@ -172,7 +172,8 @@ Slot B keeps the stock memory card behavior.
 A frontend that loads another game without reloading the core and has no `.srm` for it keeps the previous card.
 
 `EXPECT_SAVE=1` (0 or 1) makes `boot-test.mjs` read the save through `EJS_emulator.gameManager.getSaveFile()`,
-require 2 MiB with valid header checksums, wait until EmulatorJS has written the save to IndexedDB, do a plain
+require 2 MiB with valid header checksums, wait until EmulatorJS has written the save to IndexedDB, dispatch `beforeunload` so EmulatorJS's own exit handler runs,
+require IndexedDB to still hold the same bytes 3 s later (every run, so a missing guard always fails), do a plain
 `page.reload()` and require the same bytes back. `SAVE_RELOADS=<n>` (default 1) repeats the reload.
 
 EmulatorJS 4.2.3 unmounts `/data/saves` on `beforeunload`, and the IDBFS persist queued by its own final save then

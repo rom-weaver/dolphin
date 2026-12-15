@@ -17,7 +17,7 @@
 //      EXPECT_JIT=1 fails unless the WebAssembly JIT (dolphin_cpu_core=6) created modules and translated
 //        blocks and rejected none, read from the core's gcw_jit_stat counters (shared memory, so any thread)
 //      EXPECT_SAVE=1 reads the core's save file through EmulatorJS (getSaveFile), requires a 2 MiB card
-//        with a valid header, waits for EmulatorJS to persist it, does a plain page.reload() (SAVE_RELOADS times, default 1) and requires the same bytes
+//        with a valid header, waits for EmulatorJS to persist it, runs its beforeunload handler and requires IndexedDB to keep the save, does a plain page.reload() (SAVE_RELOADS times, default 1) and requires the same bytes
 //      FAIL_ON_GL_ERRORS=1 fails when any console message contains "WebGL:", "WebGL warning:",
 //        "WebGL error:", "GL_INVALID" or "INVALID_"
 //      BROWSER=chromium|firefox (default chromium). Firefox needs a display and software GL:
@@ -300,6 +300,7 @@ const MEMORY_CARD_HEADER_BYTES = 0x1fc;
 const MEMORY_CARD_BLOCK_BYTES = 0x2000;
 const MEMORY_CARD_SIZE_MBITS = 0x10;
 const SAVE_PERSIST_MS = 15000;
+const EXIT_SETTLE_MS = 3000;
 const SAVE_RELOADS = Number(process.env.SAVE_RELOADS ?? 1);
 
 // Returns why a memory card image is not a valid formatted 251-block card, or null.
@@ -335,37 +336,56 @@ async function readSaveFile(page) {
   return base64 === null ? null : Buffer.from(base64, 'base64');
 }
 
-// Resolves once EmulatorJS's IndexedDB copy of the save file (IDBFS autoPersist, written
-// asynchronously) holds the same bytes as the core's save RAM.
+// True when EmulatorJS's IndexedDB copy of the save file (IDBFS autoPersist, written
+// asynchronously) holds the same bytes as window.ejsSaveRam.
+function isSavePersisted(page) {
+  return page.evaluate(async () => {
+    const manager = window.EJS_emulator.gameManager;
+    const save = window.ejsSaveRam;
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open('/data/saves');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const record = await new Promise((resolve) => {
+      const request = db.transaction('FILE_DATA', 'readonly').objectStore('FILE_DATA').get(manager.getSaveFilePath());
+      request.onsuccess = () => resolve(request.result);
+    });
+    db.close();
+    // IDBFS stores the file as an Int8Array.
+    const stored = record?.contents && new Uint8Array(record.contents.buffer, record.contents.byteOffset, record.contents.length);
+    return Boolean(stored) && stored.length === save.length && save.every((byte, index) => byte === stored[index]);
+  });
+}
+
+// Resolves once IndexedDB holds the core's current save RAM.
 async function waitForPersistedSave(page) {
   // getSaveFile rewrites the file and queues another persist, so call it once, not per poll.
   await page.evaluate(() => { window.ejsSaveRam = window.EJS_emulator.gameManager.getSaveFile(); });
   const deadline = Date.now() + SAVE_PERSIST_MS;
   while (Date.now() < deadline) {
-    const persisted = await page.evaluate(async () => {
-      const manager = window.EJS_emulator.gameManager;
-      const save = window.ejsSaveRam;
-      const db = await new Promise((resolve, reject) => {
-        const request = indexedDB.open('/data/saves');
-        request.onsuccess = () => resolve(request.result);
-        request.onerror = () => reject(request.error);
-      });
-      const record = await new Promise((resolve) => {
-        const request = db.transaction('FILE_DATA', 'readonly').objectStore('FILE_DATA').get(manager.getSaveFilePath());
-        request.onsuccess = () => resolve(request.result);
-      });
-      db.close();
-      // IDBFS stores the file as an Int8Array.
-      const stored = record?.contents && new Uint8Array(record.contents.buffer, record.contents.byteOffset, record.contents.length);
-      return Boolean(stored) && stored.length === save.length && save.every((byte, index) => byte === stored[index]);
-    });
-    if (persisted) return true;
+    if (await isSavePersisted(page)) return true;
     await page.waitForTimeout(250);
   }
   return false;
 }
 
-// Reads the card, waits until EmulatorJS has persisted it to IndexedDB, does a plain page reload
+// Runs EmulatorJS's own beforeunload handler (it calls the 'exit' event: save, restart, save, unmount
+// /data/saves, abort the core after 1 s) and requires IndexedDB to keep the save. Without the
+// pre-js the persist queued before the unmount deletes the record ~80 ms later, every time.
+// The exit handler runs again on the real reload; it only touches the dying page.
+async function checkSaveSurvivesExit(page) {
+  await page.evaluate(() => window.dispatchEvent(new Event('beforeunload')));
+  // Past the 1 s core abort, so every persist queued by the exit steps has run.
+  const end = Date.now() + EXIT_SETTLE_MS;
+  while (Date.now() < end) {
+    if (!(await isSavePersisted(page))) return false;
+    await page.waitForTimeout(100);
+  }
+  return true;
+}
+
+// Reads the card, waits until EmulatorJS has persisted it to IndexedDB, runs the exit handler, does a plain page reload
 // (beforeunload included, as a user's reload or tab close runs it) and reads the card again.
 // SAVE_RELOADS repeats the reload and requires the same bytes every time.
 async function checkSave(page) {
@@ -380,6 +400,10 @@ async function checkSave(page) {
   for (let reload = 1; reload <= SAVE_RELOADS; reload += 1) {
     if (!(await waitForPersistedSave(page))) {
       console.error('save check: EmulatorJS did not persist the save file to IndexedDB');
+      return false;
+    }
+    if (!(await checkSaveSurvivesExit(page))) {
+      console.error(`save check: the save was lost from IndexedDB after EmulatorJS's exit handler (before reload ${reload})`);
       return false;
     }
     await page.reload();
