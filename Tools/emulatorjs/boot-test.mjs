@@ -39,11 +39,9 @@
 //        (Module.AL.currentCtx.sources[0].gain). It checks the start value, volume 0, volume 0.5, and mute.
 //        Routing is checked only if the core connects buffer sources: then it also fails unless their
 //        audio reaches the output through that gain. With no buffer sources, routing is reported as unverified.
-//      The game run also checks RetroArch's screenshot readback (gameManager.screenshot(), the call
-//      rom-weaver's boot check makes). Up to READBACK_ATTEMPTS calls, READBACK_GAP_MS apart, until one returns a
-//      picture that is not blank and not clipped: the extent of its non-black pixels, as a fraction of the image,
-//      must reach READBACK_MIN_EXTENT of the canvas capture's. Then the canvas must still show a picture.
-//      A Null video core (CORE_OPTIONS, see above) skips it.
+//      The game run also checks RetroArch's screenshot readback (gameManager.screenshot()). It makes up to
+//      READBACK_ATTEMPTS calls, READBACK_GAP_MS apart, and passes on the first picture that is not blank or clipped.
+//      Then the canvas must still show a picture. A Null video core (CORE_OPTIONS, see above) skips it.
 //      BROWSER=chromium|firefox (default chromium). Firefox needs a display and software GL:
 //        LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a ... ; FIREFOX_EXECUTABLE=<path to firefox> (required)
 import { execFileSync, spawn } from 'node:child_process';
@@ -173,9 +171,9 @@ if (browserName === 'firefox' && (!firefoxExecutable || !existsSync(firefoxExecu
 }
 const READBACK_ATTEMPTS = 3;
 const READBACK_GAP_MS = 2000;
-// A clipped readback covers 0.63 (640/1024) or less of the canvas capture's extent; a good one measured 1.0.
+// Share of the canvas capture's non-black extent, across and down, that a readback must reach.
 const READBACK_MIN_EXTENT = 0.9;
-// Sum of R, G and B above this counts as a picture pixel, so dark noise is not content.
+// Pixels whose R+G+B sum is at or below this are dark noise, not picture.
 const NON_BLACK_SUM = 24;
 const IGNORED_PAGE_ERRORS = [/Wake Lock/i];
 
@@ -310,7 +308,6 @@ async function countDistinctColors(browser, png) {
 }
 
 // Size of a PNG and the extent of its non-black pixels, as fractions of the width and height.
-// Returns null extents when every pixel is black.
 async function pictureExtent(browser, png, nonBlackSum) {
   const page = await browser.newPage();
   const result = await page.evaluate(async ([base64, threshold]) => {
@@ -712,8 +709,8 @@ async function checkSave(page) {
 const describeExtent = (extent) =>
   `${extent.width}x${extent.height}, ${extent.across === null ? 'all black' : `non-black extent ${extent.across.toFixed(2)} x ${extent.down.toFixed(2)}`}`;
 
-// RetroArch's readback redraws the cached frame outside retro_run, so GL state Dolphin leaks into that draw
-// shows up here as a black or clipped picture, or a canvas that stays black afterwards.
+// RetroArch's readback redraws the cached frame outside retro_run. GL state that Dolphin leaks into that
+// draw shows up here as a black or clipped picture, or a canvas left black.
 async function checkScreenshotReadback(page, browser, canvasShot) {
   const reference = await pictureExtent(browser, canvasShot, NON_BLACK_SUM);
   console.log(`readback reference (canvas capture): ${describeExtent(reference)}`);

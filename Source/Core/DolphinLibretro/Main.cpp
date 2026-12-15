@@ -341,8 +341,7 @@ void retro_run(void)
   if (s_boot_failed)
     return;
 
-  // Gives the frontend Dolphin's GL state as of its last Swap when this returns, for the frame
-  // redraws it does between calls (see GLContextLR::ToFrontend).
+  // On return, the frontend gets the GL state of the last Swap for its redraws between calls.
   class FrontendGLState final
   {
   public:

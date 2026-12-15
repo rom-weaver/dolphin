@@ -139,14 +139,13 @@ The gxtest.dol test animates, so references are approximate.
 `reference/gxtest-software.png` is the Software renderer's frame of gxtest.dol at 1024x768.
 The check catches framing, cropping and large color changes, not missing details.
 
-The screenshot readback check always runs after a normal boot (not with `EXPECT_BOOT_FAILURE=1`, or a Null video core).
-It calls `EJS_emulator.gameManager.screenshot()`, RetroArch's readback, which rom-weaver's boot check uses.
-It calls it up to 3 times, 2 s apart, as that check retries, and passes on the first readback that is a full picture:
-not black, and the extent of its non-black pixels (R+G+B above 24), as a fraction of the image width and height, is
-at least 0.9 of the canvas capture's. Fractions of the image make the rule independent of image size, borders and
-animation. A readback clipped to the top-left 640x480 of a 1024x768 image measured 0.63 across, a good one matched
-the canvas (1.0 of it). The canvas must then still show a picture: Dolphin's GL state leaking into the readback's
-redraw once left it black. The first readback can be black even with the fix (unexplained), hence the retries.
+Every normal boot also checks RetroArch's screenshot readback, `EJS_emulator.gameManager.screenshot()`.
+`EXPECT_BOOT_FAILURE=1` and a Null video core skip it. It makes up to 3 calls, 2 s apart, and passes on the first full picture.
+A full picture is not black, and its non-black extent (R+G+B above 24) reaches 0.9 of the canvas capture's.
+Extents are fractions of the image width and height, so image size and animation do not matter.
+
+After the readback, the canvas must still show a picture. GL state that Dolphin leaks into the readback's redraw
+turns the picture black or clips it. The first readback can be black for an unknown reason, so the check retries.
 
 `FAIL_ON_GL_ERRORS=1` fails when any console message contains `WebGL:`, `WebGL warning:`, `WebGL error:`,
 `GL_INVALID` or `INVALID_`.

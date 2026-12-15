@@ -21,11 +21,9 @@ public:
   // EGL/GLX, sharing with whatever frontend context is current on the calling thread.
   std::unique_ptr<GLContext> CreateSharedContext() override;
 
-  // The frontend redraws the last frame between retro_run calls, for a screenshot or a duplicated
-  // frame. Dolphin's GL state at the end of retro_run then differs from its state at Swap: the
-  // scissor test is on and the vertex array and color mask are Dolphin's, which blackens
-  // RetroArch's draw. ToFrontend() swaps in the state seen at the last Swap and FromFrontend()
-  // restores Dolphin's own before it renders again. Both are no-ops without a prior Swap.
+  // The frontend redraws the last frame between retro_run calls, and Dolphin's GL state blackens
+  // that draw. ToFrontend() applies the state seen at the last Swap; FromFrontend() restores
+  // Dolphin's.
   static void ToFrontend();
   static void FromFrontend();
 
