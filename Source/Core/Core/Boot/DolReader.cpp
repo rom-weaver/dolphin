@@ -21,8 +21,7 @@
 
 namespace
 {
-// Returns the section's bytes, padded to 32 bytes as apploaders and IOS read it. Some homebrew DOLs
-// end inside that padding; the padding is then cut off rather than the whole file rejected.
+// Returns the section's bytes padded to 32 bytes, clipped at the file end.
 // Returns nothing if the section's own bytes are not all in the file.
 std::optional<std::span<const u8>> GetSectionData(std::span<const u8> buffer, u32 offset, u32 size)
 {
@@ -75,7 +74,7 @@ bool DolReader::Initialize(std::span<const u8> buffer)
     // apploaders/IOS align the size and work from there.
     // we will do the same, and prepare data to be read later with aligned sizes
     // yes it can read too much, but thats how apploaders/IOS work
-    // a section whose own bytes are not all in the file still fails to load
+    // A section whose own bytes are not all in the file fails to load.
     const u64 section_size = Common::AlignUp(static_cast<u64>(m_dolheader.m_text_size[i]), 32);
     if (section_size != m_dolheader.m_text_size[i])
     {

@@ -13,8 +13,7 @@ namespace Libretro
 extern retro_environment_t environ_cb;
 extern bool g_emuthread_launched;
 extern std::size_t g_serialize_size;
-// Tells the page why the game did not start (no-op off the web); retro_load_game returning false
-// otherwise leaves RetroArch at its own menu with no reason.
+// Shows the boot failure reason on the web page. Does nothing off the web.
 void ShowBootFailureOnPage(const char* reason);
 extern std::vector<Gecko::GeckoCode> g_gecko_codes;
 extern std::vector<ActionReplay::ARCode> g_ar_codes;

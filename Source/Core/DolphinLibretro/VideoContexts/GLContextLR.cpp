@@ -347,8 +347,8 @@ bool GLContextLR::Initialize(const WindowSystemInfo& wsi, bool stereo, bool core
 
 void GLContextLR::Swap()
 {
-  // The video callback can still be unset when a first blank frame is presented, e.g. when
-  // RetroArch resets the context for content whose load then fails. There is nothing to hand over.
+  // Nothing to hand over when the video callback is unset on a first blank frame. This happens,
+  // for example, when RetroArch resets the context for content whose load then fails.
   if (!Libretro::Video::video_cb)
     return;
 
