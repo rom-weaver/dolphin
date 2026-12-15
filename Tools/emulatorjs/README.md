@@ -173,5 +173,8 @@ A disc that cannot boot (corrupt or zeroed apploader) ends with an OSD message (
 and a RetroArch SHUTDOWN. A boot that fails inside the core is reported as soon as the emu thread has ended;
 a thread that is still running guest code gets a 30 s deadline.
 `boot-test.mjs` still reports "game started" for such a disc, so check the core log or the screenshot (RetroArch menu).
-Core options hidden from the web list (Software and Null renderer, async audio, fastmem) still work through `EJS_defaultOptions`;
-async audio is forced to the per-frame method on web.
+
+RetroArch keeps a core option value only if it is in the option list the core declared; any other value in
+`EJS_defaultOptions` is dropped and the default is used. A release web build hides the Software and Null renderers,
+async audio and fastmem from that list, so the harness (`CORE_OPTIONS`) cannot select them there.
+Software and Null are listed in `_DEBUG`/`DEBUGFAST` builds; async audio and fastmem are never listed on web.

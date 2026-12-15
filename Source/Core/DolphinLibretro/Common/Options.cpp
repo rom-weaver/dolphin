@@ -878,8 +878,8 @@ static struct retro_core_option_v2_definition option_defs[] = {
     CATEGORY_GFX_SETTINGS,
     {
       { "Hardware", "Hardware" },
-  // Not in the browser list: Software runs on the main thread and starves the page. The boot test
-  // still selects it through EJS_defaultOptions, which bypasses this list.
+  // Not in the browser list: Software runs on the main thread and starves the page. RetroArch drops
+  // a value that is not listed, so a release web build cannot select it.
   #if defined(_DEBUG) || defined(DEBUGFAST)
       { "Software", "Software Renderer" },
       { "Null",     "Null Renderer" },
