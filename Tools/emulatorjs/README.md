@@ -78,6 +78,12 @@ EJS_DATA_DIR=/path/to/emulatorjs/4.2.3/data PLAYWRIGHT_DIR=/path/to/dir-with-nod
 Writes `screenshot.png` and `console.log` to `<out-dir>`.
 Exits non-zero if the game-start event does not fire or the screenshot is blank.
 `EXPECT_AUDIO=1` also checks the audio path (running context, clock advancing, sample batches arriving).
+`EXPECT_VOLUME=1` checks that EmulatorJS's volume and mute drive the core's audio gain node
+(`Module.AL.currentCtx.sources[0].gain`): the start value equals EmulatorJS's volume, then volume 0, 0.5 and mute
+read back 0, 0.5 and 0. `EXPECT_AUDIO_PEAK=1` (with `EXPECT_AUDIO=1`) also requires a nonzero sample peak, so the
+title must make sound; gxtest is silent. `KEYS=wait=2000,ArrowDown,z` presses keys after game start
+(EmulatorJS maps Enter to Start, arrows to the D-pad, `z` to A and `x` to B).
+The run ends with `peak browser RSS`, the process tree sampled every 0.5 s (also printed at game start).
 `SYSTEM_ZIP=<file>` and `CORE_OPTIONS=key=value,key=value` pass the system zip and core options to the page
 (any option value `Null` skips the blank-screenshot check). `RUN_SECONDS=<n>` (default 0, off) keeps the page
 running n seconds after game start. It fails on any page error except the Wake Lock denial. It also fails

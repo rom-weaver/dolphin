@@ -11,9 +11,16 @@ asyncify (`ASYNC=1`). These cores build without asyncify, so they use `rwebaudio
 `build-core.sh` applies `patches/retroarch-rwebaudio-emulatorjs.patch` to the RetroArch build tree.
 The patch compiles `rwebaudio.c` under `EMULATORJS=1` and adds `platform_emscripten_get_browser`.
 
+## Volume, mute and capture
+
+`patches/retroarch-rwebaudio-emulatorjs.patch` also changes `emscripten/library_rwebaudio.js`.
+`RWebAudioInit` creates a `GainNode` and sets `Module.AL = { currentCtx: { audioCtx, sources: [{ gain }] } }`,
+the OpenAL shape EmulatorJS drives. It starts the gain at EmulatorJS's volume (EmulatorJS applies its volume
+before the core exists). Buffer sources connect to that gain, and `RWebAudioFree` deletes `Module.AL`.
+`EXPECT_VOLUME=1` in the boot test proves it: the library's `Module` is the same object as EmulatorJS's `Module`.
+
 ## Limits
 
-EmulatorJS 4.2.3 drives the volume slider, mute, click-to-resume, and audio capture only through
-OpenAL (`Module.AL`). With the `rwebaudio` default, those controls do nothing.
+Click-to-resume (`checkStarted`, Safari mobile only) works through the same `Module.AL`.
 Upstream RetroArch's `Makefile.emulatorjs` warns that `rwebaudio` can freeze pages.
 It also warns that `rwebaudio` is weak on Firefox and iOS.

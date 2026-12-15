@@ -62,11 +62,14 @@ make_args=(
   STACK_SIZE="$STACK_SIZE" INITIAL_HEAP="$INITIAL_HEAP" TARGET="${name}_libretro.js"
 )
 
+# Per file, so a reused tree that has an older version of a patch still picks up the new files.
 for patch in "$TOOLS_DIR"/patches/*.patch; do
-  if git -C "$tree" apply --check --reverse "$patch" 2>/dev/null; then
-    continue
-  fi
-  git -C "$tree" apply "$patch" || die "cannot apply $patch"
+  for file in $(sed -n 's|^diff --git a/\(.*\) b/.*|\1|p' "$patch"); do
+    if git -C "$tree" apply --check --reverse --include="$file" "$patch" 2>/dev/null; then
+      continue
+    fi
+    git -C "$tree" apply --include="$file" "$patch" || die "cannot apply $patch to $file"
+  done
 done
 
 # The Makefile does not track flag changes, so objects built with other flags are discarded.

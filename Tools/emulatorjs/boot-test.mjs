@@ -18,9 +18,16 @@
 //        blocks and rejected none, read from the core's gcw_jit_stat counters (shared memory, so any thread)
 //      FAIL_ON_GL_ERRORS=1 fails when any console message contains "WebGL:", "WebGL warning:",
 //        "WebGL error:", "GL_INVALID" or "INVALID_"
+//      EXPECT_AUDIO_PEAK=1 (with EXPECT_AUDIO=1) also requires a nonzero sample peak, which needs a title
+//        that makes sound. gxtest is silent.
+//      KEYS=<list> presses keys after game start, before the checks. Comma separated Playwright key names,
+//        or wait=<ms>. EmulatorJS maps keys to a RetroPad: Enter Start, arrows D-pad, z A, x B.
+//        Example: KEYS=wait=2000,ArrowDown,z
+//      EXPECT_VOLUME=1 fails unless EmulatorJS's volume and mute control the core's gain node
+//        (Module.AL.currentCtx.sources[0].gain): the start value, volume 0, volume 0.5, and mute
 //      BROWSER=chromium|firefox (default chromium). Firefox needs a display and software GL:
 //        LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a ... ; FIREFOX_EXECUTABLE=<path to firefox> (required)
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -92,12 +99,27 @@ if (!['0', '1'].includes(failOnGlErrorsValue)) {
   process.exit(2);
 }
 const failOnGlErrors = failOnGlErrorsValue === '1';
+const expectAudioPeakValue = process.env.EXPECT_AUDIO_PEAK ?? '0';
+if (!['0', '1'].includes(expectAudioPeakValue)) {
+  console.error(`usage error: EXPECT_AUDIO_PEAK must be 0 or 1, got "${expectAudioPeakValue}"`);
+  process.exit(2);
+}
+const expectAudioPeak = expectAudioPeakValue === '1';
+const keySequence = (process.env.KEYS ?? '').split(',').filter(Boolean);
+const KEY_HOLD_MS = 150;
+const KEY_GAP_MS = 700;
 const expectJitValue = process.env.EXPECT_JIT ?? '0';
 if (!['0', '1'].includes(expectJitValue)) {
   console.error(`usage error: EXPECT_JIT must be 0 or 1, got "${expectJitValue}"`);
   process.exit(2);
 }
 const expectJit = expectJitValue === '1';
+const expectVolumeValue = process.env.EXPECT_VOLUME ?? '0';
+if (!['0', '1'].includes(expectVolumeValue)) {
+  console.error(`usage error: EXPECT_VOLUME must be 0 or 1, got "${expectVolumeValue}"`);
+  process.exit(2);
+}
+const expectVolume = expectVolumeValue === '1';
 const JIT_WINDOW_MS = 30000;
 const GL_ERROR_PATTERN = /WebGL( warning| error)?:|GL_INVALID|INVALID_/;
 const browserName = process.env.BROWSER ?? 'chromium';
@@ -180,6 +202,18 @@ function startServer(romDir) {
   return { child, ready };
 }
 
+// Sums the RSS of the browser process tree (this process's descendants, minus the static server), in KiB.
+function browserRssKb(serverPid) {
+  const rows = execFileSync('ps', ['-eo', 'pid=,ppid=,rss='], { encoding: 'utf8' })
+    .trim().split('\n').map((line) => line.trim().split(/\s+/).map(Number));
+  const children = new Map();
+  for (const [pid, ppid, rss] of rows) children.set(ppid, [...(children.get(ppid) ?? []), [pid, rss]]);
+  const sum = (parent) => (children.get(parent) ?? [])
+    .filter(([pid]) => pid !== serverPid)
+    .reduce((total, [pid, rss]) => total + rss + sum(pid), 0);
+  return sum(process.pid);
+}
+
 // Counts distinct colors in a PNG by decoding it in a scratch page.
 async function countDistinctColors(browser, png) {
   const page = await browser.newPage();
@@ -244,7 +278,7 @@ async function blockMeanDifference(browser, pngA, pngB) {
 }
 
 // Passes when the context runs, its clock advances, and sample batches keep arriving.
-// `peak` is logged for diagnosis only and is not asserted.
+// `peak` is asserted only with EXPECT_AUDIO_PEAK=1.
 async function checkAudio(page) {
   const before = await page.evaluate(readAudioProbe);
   await page.waitForTimeout(AUDIO_WINDOW_MS);
@@ -257,7 +291,51 @@ async function checkAudio(page) {
     after.batches > before.batches &&
     after.frames > before.frames;
   if (!isLive) console.error('audio path is not live');
-  return isLive;
+  if (expectAudioPeak && !(after.peak > 0)) console.error('audio peak is zero: the samples are silent');
+  return isLive && (!expectAudioPeak || after.peak > 0);
+}
+
+// EmulatorJS drives volume only through Module.AL.currentCtx, which the audio patch fills in.
+// Each step is read back from the gain node of the same Module object EmulatorJS holds.
+async function checkVolume(page) {
+  const steps = await page.evaluate(() => {
+    const emulator = window.EJS_emulator;
+    const gain = () => emulator.Module.AL?.currentCtx?.sources?.[0]?.gain?.gain.value;
+    const start = { name: 'start', expected: emulator.muted ? 0 : emulator.volume, actual: gain() };
+    const result = [start];
+    const step = (name, expected, action) => {
+      action();
+      result.push({ name, expected, actual: gain() });
+    };
+    step('volume 0', 0, () => emulator.setVolume(0));
+    step('volume 0.5', 0.5, () => {
+      emulator.volume = 0.5;
+      emulator.setVolume(0.5);
+    });
+    // The same two statements as EmulatorJS's mute button handler.
+    step('mute', 0, () => {
+      emulator.muted = true;
+      emulator.setVolume(0);
+    });
+    emulator.muted = false;
+    emulator.setVolume(start.expected);
+    return result;
+  });
+  console.log(`volume: ${JSON.stringify(steps)}`);
+  const failed = steps.filter((step) => step.actual !== step.expected);
+  for (const step of failed) console.error(`volume step "${step.name}": gain ${step.actual}, expected ${step.expected}`);
+  return failed.length === 0;
+}
+
+async function pressKeys(page) {
+  for (const key of keySequence) {
+    const wait = /^wait=(\d+)$/.exec(key);
+    if (wait) await page.waitForTimeout(Number(wait[1]));
+    else {
+      await page.keyboard.press(key, { delay: KEY_HOLD_MS });
+      await page.waitForTimeout(KEY_GAP_MS);
+    }
+  }
 }
 
 // Reads the WasmJit counters (instances, modules installed, blocks translated, modules rejected).
@@ -323,6 +401,7 @@ async function runSoak(page, pageErrors) {
 
 // A frozen page never answers page.evaluate, so checks fail at a deadline instead of hanging.
 const CHECK_DEADLINE_MS = 30000;
+const RSS_SAMPLE_MS = 500;
 function withDeadline(promise, ms, label) {
   let timer;
   const deadline = new Promise((_, reject) => {
@@ -352,6 +431,12 @@ function launchBrowser() {
     args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--autoplay-policy=no-user-gesture-required'],
   });
 }
+let peakRssKb = 0;
+const rssSampler = setInterval(() => {
+  try {
+    peakRssKb = Math.max(peakRssKb, browserRssKb(server.child.pid));
+  } catch {}
+}, RSS_SAMPLE_MS);
 const consoleLines = [];
 const pageErrors = [];
 let browser;
@@ -373,6 +458,7 @@ try {
   await page.goto(`${baseUrl}/?core=${encodeURIComponent(core)}&rom=${encodeURIComponent(romUrl)}${optionParams}`);
   await page.waitForFunction(() => window.crossOriginIsolated === true, null, { timeout: 5000 });
   await page.waitForFunction(() => window.ejsGameStarted === true, null, { timeout: BOOT_TIMEOUT_MS });
+  console.log(`peak browser RSS until game start ${(peakRssKb / 1024).toFixed(0)} MiB`);
   await page.waitForTimeout(SETTLE_MS);
 
   const screenshot = await page.locator('#game canvas').first().screenshot({ path: join(outDir, 'screenshot.png') });
@@ -385,7 +471,10 @@ try {
   console.log(`canvas buffer ${canvasSize}`);
   exitCode = distinctColors >= MIN_DISTINCT_COLORS || nullVideo ? 0 : 1;
   if (exitCode) console.error('screenshot looks blank');
+  await pressKeys(page);
+  if (keySequence.length) await page.screenshot({ path: join(outDir, 'after-keys.png') });
   if (expectAudio && !(await withDeadline(checkAudio(page), CHECK_DEADLINE_MS, 'audio check'))) exitCode = 1;
+  if (expectVolume && !(await withDeadline(checkVolume(page), CHECK_DEADLINE_MS, 'volume check'))) exitCode = 1;
   if (expectJit && !(await withDeadline(checkJit(page), JIT_WINDOW_MS + CHECK_DEADLINE_MS, 'JIT check'))) exitCode = 1;
   if (referencePng) {
     const difference = await blockMeanDifference(browser, screenshot, await readFile(referencePng));
@@ -409,6 +498,8 @@ try {
     console.error(`${glErrors.length} GL error messages in the console, first:\n${glErrors.slice(0, 5).join('\n')}`);
     exitCode = 1;
   }
+  clearInterval(rssSampler);
+  console.log(`peak browser RSS ${(peakRssKb / 1024).toFixed(0)} MiB (process tree, sampled every ${RSS_SAMPLE_MS} ms)`);
   await browser?.close();
   server.child.removeAllListeners('exit');
   server.child.kill();
