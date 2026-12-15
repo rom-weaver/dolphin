@@ -110,8 +110,8 @@ Exits non-zero if the game-start event does not fire or the screenshot is blank.
 `EXPECT_AUDIO=1` also checks the audio path (running context, clock advancing, sample batches arriving).
 `EXPECT_VOLUME=1` checks that EmulatorJS's volume and mute drive the core's audio gain node
 (`Module.AL.currentCtx.sources[0].gain`): the start value equals EmulatorJS's volume (0 when it starts muted),
-then volume 0, 0.5 and mute read back 0, 0.5 and 0, and the core's buffer sources connect to that gain (reported
-as unverified, not failed, when no audio buffers were queued). `EXPECT_AUDIO_PEAK=1` (with `EXPECT_AUDIO=1`) also requires a nonzero sample peak, so the
+then volume 0, 0.5 and mute read back 0, 0.5 and 0, and the core's buffer sources connect to that gain, which connects to the output
+(reported as unverified, not failed, when the core connected no buffer sources). `EXPECT_AUDIO_PEAK=1` (with `EXPECT_AUDIO=1`) also requires a nonzero sample peak, so the
 title must make sound; gxtest is silent. `KEYS=wait=2000,ArrowDown,z` presses keys after game start
 (EmulatorJS maps Enter to Start, arrows to the D-pad, `z` to A and `x` to B).
 The run ends with `peak browser RSS`, the process tree sampled every 0.5 s (also printed at game start).

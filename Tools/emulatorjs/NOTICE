@@ -14,7 +14,8 @@ dolphin-sys.zip (dolphin-emu/Sys/)
                                     and fall under the repository licence in COPYING (most of Dolphin's
                                     original code is GPL-2.0-or-later), except:
     Shaders/FXAA.glsl               WTFPL version 2, Copyright (C) 2013 mudlord (text in the file).
-    Shaders/integer_scaling.glsl    Public domain (Themaister), as stated in the file.
+    Sharp Bilinear part of Shaders/integer_scaling.glsl
+                                    Public domain (Themaister), as stated in the file.
     parts of Shaders/default_pre_post_process.glsl
                                     Public domain (Themaister; Sam Belliveau; Filippo Tarpini), as stated
                                     in the file.

@@ -24,7 +24,8 @@
 //        or wait=<ms>. EmulatorJS maps keys to a RetroPad: Enter Start, arrows D-pad, z A, x B.
 //        Example: KEYS=wait=2000,ArrowDown,z
 //      EXPECT_VOLUME=1 fails unless EmulatorJS's volume and mute control the core's gain node
-//        (Module.AL.currentCtx.sources[0].gain): the start value, volume 0, volume 0.5, and mute
+//        (Module.AL.currentCtx.sources[0].gain) and the core's audio passes through it to the output:
+//        the start value, volume 0, volume 0.5, and mute
 //      BROWSER=chromium|firefox (default chromium). Firefox needs a display and software GL:
 //        LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a ... ; FIREFOX_EXECUTABLE=<path to firefox> (required)
 import { execFileSync, spawn } from 'node:child_process';
@@ -136,10 +137,20 @@ if (browserName === 'firefox' && (!firefoxExecutable || !existsSync(firefoxExecu
 const nullVideo = coreOptions.some(([, value]) => value === 'Null');
 const IGNORED_PAGE_ERRORS = [/Wake Lock/i];
 
-// Records every AudioContext, the sample buffers the core creates on it, and where its buffer
-// sources connect.
-const AUDIO_PROBE = () => {
-  const probe = { contexts: [], batches: 0, frames: 0, peak: 0, sources: 0, sourcesToDestination: 0, lastSourceTarget: null };
+// Records every AudioContext, the sample buffers the core creates on it (their samples only when
+// recordSamples, since nothing else drains them), where its buffer sources connect, and which gain
+// nodes reach the output.
+const AUDIO_PROBE = (recordSamples) => {
+  const probe = {
+    contexts: [],
+    batches: 0,
+    frames: 0,
+    peak: 0,
+    sources: 0,
+    sourcesToDestination: 0,
+    lastSourceTarget: null,
+    gainsToDestination: new WeakSet(),
+  };
   window.audioProbe = probe;
   const OriginalContext = window.AudioContext;
   window.AudioContext = class extends OriginalContext {
@@ -151,6 +162,7 @@ const AUDIO_PROBE = () => {
       const buffer = super.createBuffer(channels, frames, rate);
       probe.batches += 1;
       probe.frames += frames;
+      if (!recordSamples) return buffer;
       const getChannelData = buffer.getChannelData.bind(buffer);
       buffer.getChannelData = (channel) => {
         const data = getChannelData(channel);
@@ -170,6 +182,15 @@ const AUDIO_PROBE = () => {
         return connect(target, ...rest);
       };
       return source;
+    }
+    createGain() {
+      const gain = super.createGain();
+      const connect = gain.connect.bind(gain);
+      gain.connect = (target, ...rest) => {
+        if (target === this.destination) probe.gainsToDestination.add(gain);
+        return connect(target, ...rest);
+      };
+      return gain;
     }
   };
 };
@@ -334,7 +355,12 @@ async function checkVolume(page) {
     // A gain that changes proves nothing unless the core's samples pass through it.
     const probe = window.audioProbe;
     const exposedGain = emulator.Module.AL?.currentCtx?.sources?.[0]?.gain;
-    const routing = { sources: probe.sources, toDestination: probe.sourcesToDestination, lastIsGain: probe.lastSourceTarget === exposedGain };
+    const routing = {
+      sources: probe.sources,
+      toDestination: probe.sourcesToDestination,
+      lastIsGain: probe.lastSourceTarget === exposedGain,
+      gainToOutput: probe.gainsToDestination.has(exposedGain),
+    };
     return { steps: result, routing };
   });
   console.log(`volume: ${JSON.stringify(report.steps)}`);
@@ -343,11 +369,11 @@ async function checkVolume(page) {
   const { routing } = report;
   console.log(`volume routing: ${JSON.stringify(routing)}`);
   if (routing.sources === 0) {
-    console.warn('volume routing unverified: the core queued no audio buffers (audio context not running?)');
+    console.warn('volume routing unverified: the core connected no audio buffer sources (audio context not running?)');
     return failed.length === 0;
   }
-  const routed = routing.toDestination === 0 && routing.lastIsGain;
-  if (!routed) console.error('volume routing: audio buffers bypass the gain node EmulatorJS controls');
+  const routed = routing.toDestination === 0 && routing.lastIsGain && routing.gainToOutput;
+  if (!routed) console.error('volume routing: audio does not pass from the core through the gain node EmulatorJS controls to the output');
   return failed.length === 0 && routed;
 }
 
@@ -469,7 +495,7 @@ try {
   const baseUrl = await server.ready;
   browser = await launchBrowser();
   const page = await browser.newPage({ viewport: { width: 1024, height: 768 } });
-  if (expectAudio || expectVolume) await page.addInitScript(AUDIO_PROBE);
+  if (expectAudio || expectVolume) await page.addInitScript(AUDIO_PROBE, expectAudio);
   page.on('console', (message) => consoleLines.push(`[${message.type()}] ${message.text()}`));
   page.on('pageerror', (error) => {
     consoleLines.push(`[pageerror] ${error.stack || error.message}`);
