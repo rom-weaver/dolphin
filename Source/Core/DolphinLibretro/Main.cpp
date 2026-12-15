@@ -256,12 +256,16 @@ void retro_reset(void)
   Core::System::GetInstance().GetProcessorInterface().ResetButton_Tap();
 }
 
+#ifdef __EMSCRIPTEN__
+// The web build accepts GameCube formats only.
 static constexpr const char* BOOT_ENDED_MESSAGE =
     "Dolphin could not start this game. The disc image may be damaged or not a GameCube game; "
     "the log has details.";
-#ifdef __EMSCRIPTEN__
 static constexpr const char* BOOT_DEADLINE_MESSAGE =
     "Dolphin did not finish starting this game within 30 seconds.";
+#else
+static constexpr const char* BOOT_ENDED_MESSAGE =
+    "Dolphin could not start this game; the log has details.";
 #endif
 
 // On web the frontend queue is cleared by SHUTDOWN, so the message goes to EmulatorJS's own
