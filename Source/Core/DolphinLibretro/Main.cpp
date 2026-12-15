@@ -1,7 +1,9 @@
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <libretro.h>
 #include <string>
 #include <thread>
@@ -39,6 +41,7 @@
 #include "Core/System.h"
 #include "DolphinLibretro/Audio.h"
 #include "DolphinLibretro/Input.h"
+#include "DolphinLibretro/Log.h"
 #include "DolphinLibretro/Common/Options.h"
 #include "DolphinLibretro/Video.h"
 #include "DolphinLibretro/VR.h"
@@ -161,9 +164,14 @@ void retro_init(void)
     &Libretro::msg_interface_version);
 }
 
+// A boot that fails leaves the emu thread gone and Core Uninitialized. Waits on that thread must
+// end then, or after a timeout, or the frontend's main thread (the browser tab) never returns.
+static bool s_boot_failed = false;
+
 void retro_deinit(void)
 {
   Libretro::g_emuthread_launched = false;
+  s_boot_failed = false;
   Libretro::Audio::ClearQueue();
 #ifdef PERF_TEST
   perf_cb.perf_log();
@@ -245,8 +253,32 @@ void retro_reset(void)
   Core::System::GetInstance().GetProcessorInterface().ResetButton_Tap();
 }
 
+static void FailBoot(const char* reason)
+{
+  s_boot_failed = true;
+  ERROR_LOG_FMT(BOOT, "{}", reason);
+  Libretro::Log::DoLogFrontEnd(RETRO_LOG_ERROR, reason, 8000);
+  Libretro::environ_cb(RETRO_ENVIRONMENT_SHUTDOWN, nullptr);
+}
+
+static bool WaitForEmuThread(Core::System& system, const std::function<bool()>& done)
+{
+  constexpr auto TIMEOUT = std::chrono::seconds(10);
+  const auto deadline = std::chrono::steady_clock::now() + TIMEOUT;
+  while (!done())
+  {
+    if (Core::IsUninitialized(system) || std::chrono::steady_clock::now() > deadline)
+      return false;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  return true;
+}
+
 void retro_run(void)
 {
+  if (s_boot_failed)
+    return;
+
   Libretro::Input::InitSensors();
   Libretro::Options::CheckForUpdatedVariables();
   Libretro::FrameTiming::CheckForFastForwarding();
@@ -294,8 +326,11 @@ void retro_run(void)
 
       // Wait until CPU thread has reached Run()
       auto& cpu_manager = system.GetCPU();
-      while (!cpu_manager.HasCPURunStateBeenReached())
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      if (!WaitForEmuThread(system, [&] { return cpu_manager.HasCPURunStateBeenReached(); }))
+      {
+        FailBoot("Dolphin could not start this game. The disc image is invalid or unsupported.");
+        return;
+      }
     }
     else
       Core::EmuThread(system, std::move(Core::g_boot_params), wsi);
@@ -313,8 +348,11 @@ void retro_run(void)
       g_gfx = std::make_unique<Libretro::Video::NullGfx>();
     }
 
-    while (!Core::IsRunningOrStarting(system))
-      Common::SleepCurrentThread(100);
+    if (!WaitForEmuThread(system, [&] { return Core::IsRunningOrStarting(system); }))
+    {
+      FailBoot("Dolphin could not start this game. The disc image is invalid or unsupported.");
+      return;
+    }
 
     Libretro::g_core_refresh_rate = system.GetVideoInterface().GetTargetRefreshRate();
     Libretro::s_refresh_rate_settled = false;

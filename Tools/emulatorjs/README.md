@@ -166,3 +166,9 @@ Worker crashes: `patches/retroarch-export-thread-crashed.patch` exports `__emscr
 A pthread exception then shows the real error instead of a `ReferenceError`.
 
 Audio driver and its limits: see [AUDIO.md](AUDIO.md).
+
+## Boot failures
+
+A disc that cannot boot (corrupt or zeroed apploader) ends with an OSD message ("Dolphin could not start this game")
+and a RetroArch SHUTDOWN, about 10 s after start, instead of freezing the tab.
+`boot-test.mjs` still reports "game started" for such a disc, so check the core log or the screenshot (RetroArch menu).

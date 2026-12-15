@@ -908,6 +908,15 @@ void retro_unload_game(void)
 
     Core::Shutdown(system);
   }
+  else if (Core::s_emu_thread.joinable())
+  {
+    // The boot failed: the emu thread already ended, so joining is safe. One that is still stuck
+    // is left alone, since joining it would hang the frontend.
+    if (Core::IsUninitialized(system))
+      Core::s_emu_thread.join();
+    else
+      Core::s_emu_thread.detach();
+  }
 
   if (!g_context_status.IsDestroyed() && g_video_backend)
     g_video_backend->Shutdown();
