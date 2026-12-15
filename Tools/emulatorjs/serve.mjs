@@ -2,7 +2,7 @@
 // Serves EmulatorJS 4.2.3 data with locally built cores overlaid and cross-origin isolated.
 // Adds a test page at /?core=<name>&rom=<url>.
 import { createServer } from 'node:http';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { dirname, normalize, resolve, sep } from 'node:path';
@@ -88,6 +88,15 @@ if (systemZip && !existsSync(systemZip)) {
   process.exit(2);
 }
 const romDir = values['rom-dir'] ? resolve(values['rom-dir']) : null;
+
+// Name the served cores, so a run against a stale build is visible in its log.
+const coresDir = resolve(overlayDirs[0], 'cores');
+const builtCores = existsSync(coresDir) ? readdirSync(coresDir).filter((name) => name.endsWith('.data')) : [];
+if (builtCores.length === 0) console.error(`warning: no built cores in ${coresDir}`);
+for (const name of builtCores) {
+  const { size, mtime } = statSync(resolve(coresDir, name));
+  console.error(`serving ${resolve(coresDir, name)} (${size} bytes, built ${mtime.toISOString()})`);
+}
 
 // Returns the file under root for a URL path, or null when it escapes root.
 function resolveInside(root, urlPath) {

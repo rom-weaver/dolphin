@@ -7,6 +7,8 @@ Pinned RetroArch: `EmulatorJS/RetroArch` at `31ccb892522a7b0e914dc71731f0834c649
 (set in `env.sh`). Output goes to `OUT_DIR` (default `${XDG_CACHE_HOME:-$HOME/.cache}/dolphin-emulatorjs/out`); clones go to
 `DEPS_DIR` (default `${XDG_CACHE_HOME:-$HOME/.cache}/dolphin-emulatorjs/deps`). Both defaults live in
 `paths.mjs`, outside the repository; set `OUT_DIR` / `DEPS_DIR` to override.
+`serve.mjs` and `boot-test.mjs` serve cores from the same `OUT_DIR`, so set it to the one you built into.
+The server logs each served core with its size and build time.
 
 ## Build and package a core
 
