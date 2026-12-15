@@ -4,6 +4,7 @@
 #include "VideoCommon/Fifo.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstring>
 
 #include "Common/Assert.h"
@@ -306,6 +307,22 @@ void FifoManager::ResetVideoBuffer()
   m_fifo_aux_read_ptr = m_fifo_aux_data;
 }
 
+#ifdef __EMSCRIPTEN__
+// In the browser, RunGpuLoop runs on the page's main thread inside retro_run. Waiting there for the
+// CPU thread to finish a whole field freezes the page whenever emulation is slower than full
+// speed: no input, no painting, no audio hand-over. So the loop gives the main thread back after
+// this long. The CPU thread keeps running its field, and the next retro_run carries on with the
+// FIFO where this one stopped.
+constexpr auto WEB_GPU_LOOP_BUDGET = std::chrono::milliseconds(10);
+// While the FIFO is empty, sleep in short steps, so the budget is checked. A main-thread wait
+// spins in the browser anyway, so short steps cost nothing extra.
+constexpr int64_t GPU_LOOP_SLEEP_MS = 1;
+// Read the clock once per this many 32-byte FIFO chunks, not for every chunk.
+constexpr u32 GPU_LOOP_CLOCK_STRIDE = 64;
+#else
+constexpr int64_t GPU_LOOP_SLEEP_MS = 100;
+#endif
+
 // Description: Main FIFO update loop
 // Purpose: Keep the Core HW updated about the CPU-GPU distance
 void FifoManager::RunGpuLoop()
@@ -313,11 +330,21 @@ void FifoManager::RunGpuLoop()
 #ifdef __LIBRETRO__
   m_gpu_loop_ran.store(true);
 #endif
+#ifdef __EMSCRIPTEN__
+  const auto deadline = std::chrono::steady_clock::now() + WEB_GPU_LOOP_BUDGET;
+  const auto out_of_time = [deadline] { return std::chrono::steady_clock::now() >= deadline; };
+#endif
   m_gpu_mainloop.Run(
-      [this] {
+      [&, this] {
 #ifdef __LIBRETRO__
         if (m_stop_gpu_loop_requested.load())
           m_gpu_mainloop.Stop(Common::BlockingLoop::StopMode::NonBlock);
+#endif
+#ifdef __EMSCRIPTEN__
+        if (out_of_time())
+          m_gpu_mainloop.Stop(Common::BlockingLoop::StopMode::NonBlock);
+        bool budget_spent = false;
+        u32 chunks = 0;
 #endif
 
         // Run events from the CPU thread.
@@ -354,6 +381,14 @@ void FifoManager::RunGpuLoop()
           {
             if (m_config_sync_gpu && m_sync_ticks.load() < m_config_sync_gpu_min_distance)
               break;
+#ifdef __EMSCRIPTEN__
+            if (++chunks % GPU_LOOP_CLOCK_STRIDE == 0 && out_of_time())
+            {
+              budget_spent = true;
+              m_gpu_mainloop.Stop(Common::BlockingLoop::StopMode::NonBlock);
+              break;
+            }
+#endif
 
             u32 cyclesExecuted = 0;
             u32 readPtr = fifo.CPReadPointer.load(std::memory_order_relaxed);
@@ -405,7 +440,12 @@ void FifoManager::RunGpuLoop()
           }
 
           // fast skip remaining GPU time if fifo is empty
+#ifdef __EMSCRIPTEN__
+          // (it is not empty when the budget ran out)
+          if (!budget_spent && m_sync_ticks.load() > 0)
+#else
           if (m_sync_ticks.load() > 0)
+#endif
           {
             int old = m_sync_ticks.exchange(0);
             if (old >= m_config_sync_gpu_max_distance)
@@ -418,7 +458,7 @@ void FifoManager::RunGpuLoop()
           g_framebuffer_manager->RefreshPeekCache();
         }
       },
-      100);
+      GPU_LOOP_SLEEP_MS);
 #ifdef __LIBRETRO__
   m_stop_gpu_loop_requested.store(false);
 #endif

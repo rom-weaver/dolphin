@@ -27,11 +27,10 @@ AsyncShaderCompiler::~AsyncShaderCompiler()
 
 void AsyncShaderCompiler::QueueWorkItem(WorkItemPtr item, u32 priority)
 {
-  // If no worker threads are available, compile synchronously.
+  // If no worker threads are available, compile on this thread.
   if (!HasWorkerThreads())
   {
-    item->Compile();
-    m_completed_work.push_back(std::move(item));
+    QueueOnCallingThread(std::move(item));
   }
   else
   {
@@ -41,8 +40,22 @@ void AsyncShaderCompiler::QueueWorkItem(WorkItemPtr item, u32 priority)
   }
 }
 
+void AsyncShaderCompiler::QueueOnCallingThread(WorkItemPtr item)
+{
+  item->Compile();
+  AddCompletedWorkItem(std::move(item));
+}
+
+void AsyncShaderCompiler::AddCompletedWorkItem(WorkItemPtr item)
+{
+  std::lock_guard guard(m_completed_work_lock);
+  m_completed_work.push_back(std::move(item));
+}
+
 void AsyncShaderCompiler::RetrieveWorkItems()
 {
+  PollCallingThreadWork(false);
+
   std::deque<WorkItemPtr> completed_work;
   {
     std::lock_guard guard(m_completed_work_lock);
@@ -64,12 +77,19 @@ bool AsyncShaderCompiler::HasPendingWork()
 
 bool AsyncShaderCompiler::HasCompletedWork()
 {
+  // Work started on the calling thread counts as completed here: WaitUntilCompletion finishes it
+  // without a worker, so callers that wait for completed work don't spin on it.
+  if (HasCallingThreadWork())
+    return true;
+
   std::lock_guard guard(m_completed_work_lock);
   return !m_completed_work.empty();
 }
 
 void AsyncShaderCompiler::ClearAllWork()
 {
+  ClearCallingThreadWork();
+
   {
     std::lock_guard guard(m_pending_work_lock);
     m_pending_work.clear();
@@ -84,6 +104,8 @@ void AsyncShaderCompiler::ClearAllWork()
 bool AsyncShaderCompiler::WaitUntilCompletion(
     const std::function<void(size_t, size_t)>& progress_callback)
 {
+  PollCallingThreadWork(true);
+
   if (!HasPendingWork())
     return true;
 

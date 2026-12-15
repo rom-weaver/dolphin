@@ -557,7 +557,12 @@ bool retro_load_game(const struct retro_game_info* game)
                   static_cast<ShaderCompilationMode>(
                     Libretro::GetOption<int>(
                       gfx_settings::SHADER_COMPILATION_MODE,
-                      static_cast<int>(ShaderCompilationMode::Synchronous))));
+#ifdef __EMSCRIPTEN__
+                      static_cast<int>(ShaderCompilationMode::AsynchronousSkipRendering)
+#else
+                      static_cast<int>(ShaderCompilationMode::Synchronous)
+#endif
+                      )));
 
   Config::SetBase(Config::GFX_WAIT_FOR_SHADERS_BEFORE_STARTING,
     Libretro::GetOption<bool>(gfx_settings::WAIT_FOR_SHADERS, /*def=*/false));

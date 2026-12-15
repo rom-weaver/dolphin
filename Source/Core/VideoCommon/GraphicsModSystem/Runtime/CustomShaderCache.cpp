@@ -49,12 +49,15 @@ void CustomShaderCache::Reload()
 {
   while (m_async_shader_compiler->HasPendingWork() || m_async_shader_compiler->HasCompletedWork())
   {
+    // Finishes compiles started on this thread, which polling alone may never see complete.
+    m_async_shader_compiler->WaitUntilCompletion([](size_t, size_t) {});
     m_async_shader_compiler->RetrieveWorkItems();
   }
 
   while (m_async_uber_shader_compiler->HasPendingWork() ||
          m_async_uber_shader_compiler->HasCompletedWork())
   {
+    m_async_uber_shader_compiler->WaitUntilCompletion([](size_t, size_t) {});
     m_async_uber_shader_compiler->RetrieveWorkItems();
   }
 

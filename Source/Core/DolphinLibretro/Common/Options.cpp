@@ -96,6 +96,14 @@ static const struct retro_core_option_v2_category option_cats[] = {
 };
 
 #if defined(__EMSCRIPTEN__)
+  // The page's main thread runs the GPU, so a synchronous compile stalls the whole page.
+  // Asynchronous compiles finish in the background (KHR_parallel_shader_compile) instead.
+  #define SHADER_COMPILATION_MODE_DEFAULT "3" // ShaderCompilationMode::AsynchronousSkipRendering
+#else
+  #define SHADER_COMPILATION_MODE_DEFAULT "0" // ShaderCompilationMode::Synchronous
+#endif
+
+#if defined(__EMSCRIPTEN__)
   #define CPU_CORE_DEFAULT "6" // PowerPC::CPUCore::WasmJit
   #define CPU_CORE_JIT_ENTRY { "6", "WebAssembly JIT (Recommended)" },
 #elif defined(_M_X86_64)
@@ -973,7 +981,7 @@ static struct retro_core_option_v2_definition option_defs[] = {
       { "2", "Async (UberShaders)" }, // ShaderCompilationMode::AsynchronousUberShaders
       { nullptr, nullptr }
     },
-    "0"
+    SHADER_COMPILATION_MODE_DEFAULT
   },
   {
     Libretro::Options::gfx_settings::WAIT_FOR_SHADERS,

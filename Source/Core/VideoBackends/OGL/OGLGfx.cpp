@@ -706,6 +706,8 @@ void OGLGfx::UnbindTexture(const AbstractTexture* texture)
 
 std::unique_ptr<VideoCommon::AsyncShaderCompiler> OGLGfx::CreateAsyncShaderCompiler()
 {
+  if (g_ogl_config.bSupportsParallelShaderCompile)
+    return std::make_unique<ParallelCompileAsyncShaderCompiler>();
   return std::make_unique<SharedContextAsyncShaderCompiler>();
 }
 

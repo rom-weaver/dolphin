@@ -8,6 +8,8 @@
 #include <mutex>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 #include "Common/GL/GLExtensions/GLExtensions.h"
 #include "VideoCommon/AsyncShaderCompiler.h"
@@ -62,6 +64,19 @@ struct PipelineProgram
   SHADER shader;
   std::atomic_size_t reference_count{1};
   bool binary_retrieved = false;
+  // Linked under a DeferredCheckScope and not yet checked. Nothing may draw with it until
+  // ProgramShaderCache::FinishPendingProgram has run.
+  bool link_pending = false;
+};
+
+// Shaders and programs whose compile or link was started under a DeferredCheckScope and whose
+// result has not been checked yet.
+struct PendingCompiles
+{
+  std::vector<std::pair<GLuint, GLenum>> shaders;  // shader object, shader type
+  std::vector<PipelineProgram*> programs;
+
+  bool empty() const { return shaders.empty() && programs.empty(); }
 };
 
 class ProgramShaderCache
@@ -103,12 +118,35 @@ public:
                                              size_t cache_data_size);
   static void ReleasePipelineProgram(PipelineProgram* prog);
 
+  // While one of these is alive, shader compiles and program links on this thread are started
+  // but not checked. They are recorded in `pending` instead, so that the caller can check them
+  // once the driver reports them complete, without blocking on them now.
+  class DeferredCheckScope
+  {
+  public:
+    explicit DeferredCheckScope(PendingCompiles* pending);
+    ~DeferredCheckScope();
+    DeferredCheckScope(const DeferredCheckScope&) = delete;
+    DeferredCheckScope& operator=(const DeferredCheckScope&) = delete;
+
+  private:
+    PendingCompiles* m_previous;
+  };
+
+  // True once the driver reports every compile and link in `pending` complete, so that checking
+  // them won't block. Needs KHR_parallel_shader_compile.
+  static bool ArePendingCompilesComplete(const PendingCompiles& pending);
+  // Checks every compile and link in `pending`, blocking on any that are still running.
+  static void FinishPendingCompiles(PendingCompiles& pending);
+  static void FinishPendingProgram(PipelineProgram* prog);
+
 private:
   using PipelineProgramMap =
       std::unordered_map<PipelineProgramKey, std::unique_ptr<PipelineProgram>,
                          PipelineProgramKeyHash>;
 
   static void CreateAttributelessVAO();
+  static PipelineProgram* AddProgramReference(PipelineProgram* prog);
 
   static PipelineProgramMap s_pipeline_programs;
   static std::mutex s_pipeline_program_lock;
@@ -127,6 +165,27 @@ protected:
   bool WorkerThreadInitMainThread(void** param) override;
   bool WorkerThreadInitWorkerThread(void* param) override;
   void WorkerThreadExit(void* param) override;
+};
+
+// With no worker threads, starts each compile when it is queued and hands the work item over
+// only once the driver reports it complete (KHR_parallel_shader_compile), so the thread that
+// queued it never waits on the compiler. WebGL has no shared contexts, so this is how the web
+// build compiles shaders in the background.
+class ParallelCompileAsyncShaderCompiler final : public SharedContextAsyncShaderCompiler
+{
+protected:
+  void QueueOnCallingThread(WorkItemPtr item) override;
+  void PollCallingThreadWork(bool wait) override;
+  bool HasCallingThreadWork() const override;
+  void ClearCallingThreadWork() override;
+
+private:
+  struct StartedItem
+  {
+    WorkItemPtr item;
+    PendingCompiles pending;
+  };
+  std::vector<StartedItem> m_started_items;
 };
 
 }  // namespace OGL
