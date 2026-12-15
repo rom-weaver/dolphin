@@ -88,8 +88,24 @@ The gxtest.dol test animates, so references are approximate.
 `reference/gxtest-software.png` is the Software renderer's frame of gxtest.dol at 1024x768.
 The check catches framing, cropping and large color changes, not missing details.
 
-`FAIL_ON_GL_ERRORS=1` fails when any console message contains `WebGL:`, `GL_INVALID` or `INVALID_`.
+`FAIL_ON_GL_ERRORS=1` fails when any console message contains `WebGL:`, `WebGL warning:`, `WebGL error:`,
+`GL_INVALID` or `INVALID_`.
 Accepted values are 0 (default) and 1.
+
+### Firefox
+
+`BROWSER=firefox` (default `chromium`; other values exit 2) runs the test in Firefox through Playwright.
+Set `FIREFOX_EXECUTABLE` to the firefox binary. Plain headless Firefox has no WebGL2, so run it under
+`xvfb-run -a` with software GL (the browser stays headless, no window shows):
+
+```sh
+BROWSER=firefox FIREFOX_EXECUTABLE=/path/to/firefox LIBGL_ALWAYS_SOFTWARE=1 \
+  xvfb-run -a Tools/emulatorjs/boot-test.mjs <name> <rom-file> <out-dir>
+```
+
+The harness sets the prefs `webgl.force-enabled`, `webgl.enable-webgl2` and `media.cubeb.sandbox=false`
+and the `media.autoplay.*` prefs (without them the AudioContext stays suspended). Firefox reports WebGL problems as `WebGL warning:`
+lines; the GL error match covers them.
 
 `EXPECT_JIT=1` fails unless the WebAssembly JIT (`dolphin_cpu_core=6`, the web default) is alive. It reads the
 core's `gcw_jit_stat` counters (modules installed, blocks translated, modules rejected) from the page and waits up to

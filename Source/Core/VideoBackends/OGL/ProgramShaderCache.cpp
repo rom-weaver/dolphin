@@ -253,6 +253,13 @@ void ProgramShaderCache::UploadConstants()
 
     s_buffer->Unmap(s_ubo_buffer_size + custom_constants_size);
 
+    // WebGL2: the bound range must cover the block's data size, which std140 rounds up to 16.
+    const u64 custom_bind_size =
+#ifdef __EMSCRIPTEN__
+        Common::AlignUp(pixel_shader_manager.custom_constants.size(), 16u);
+#else
+        pixel_shader_manager.custom_constants.size();
+#endif
     glBindBufferRange(GL_UNIFORM_BUFFER, 1, s_buffer->m_buffer, buffer.second,
                       sizeof(PixelShaderConstants));
     size = Common::AlignUp(sizeof(PixelShaderConstants), s_ubo_align);
@@ -263,7 +270,7 @@ void ProgramShaderCache::UploadConstants()
     if (!pixel_shader_manager.custom_constants.empty())
     {
       glBindBufferRange(GL_UNIFORM_BUFFER, 3, s_buffer->m_buffer, buffer.second + size,
-                        pixel_shader_manager.custom_constants.size());
+                        custom_bind_size);
       size += Common::AlignUp(pixel_shader_manager.custom_constants.size(), s_ubo_align);
     }
     glBindBufferRange(GL_UNIFORM_BUFFER, 4, s_buffer->m_buffer, buffer.second + size,
@@ -287,8 +294,14 @@ void ProgramShaderCache::UploadConstants(const void* data, u32 data_size)
   s_buffer->Unmap(alloc_size);
 
   // bind the same sub-buffer to all stages
+  u32 bind_size = data_size;
+#ifdef __EMSCRIPTEN__
+  // WebGL2 requires the bound range to cover the block's UNIFORM_BLOCK_DATA_SIZE, which std140
+  // rounds up to a multiple of 16 bytes. alloc_size is already allocated and zero-padded.
+  bind_size = Common::AlignUp(data_size, 16u);
+#endif
   for (u32 index = 1; index <= 4; index++)
-    glBindBufferRange(GL_UNIFORM_BUFFER, index, s_buffer->m_buffer, buffer.second, data_size);
+    glBindBufferRange(GL_UNIFORM_BUFFER, index, s_buffer->m_buffer, buffer.second, bind_size);
 
   ADDSTAT(g_stats.this_frame.bytes_uniform_streamed, data_size);
 }

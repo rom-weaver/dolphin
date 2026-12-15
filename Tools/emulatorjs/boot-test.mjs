@@ -16,7 +16,10 @@
 //        changes, not missing details.
 //      EXPECT_JIT=1 fails unless the WebAssembly JIT (dolphin_cpu_core=6) created modules and translated
 //        blocks and rejected none, read from the core's gcw_jit_stat counters (shared memory, so any thread)
-//      FAIL_ON_GL_ERRORS=1 fails when any console message contains "WebGL:", "GL_INVALID" or "INVALID_"
+//      FAIL_ON_GL_ERRORS=1 fails when any console message contains "WebGL:", "WebGL warning:",
+//        "WebGL error:", "GL_INVALID" or "INVALID_"
+//      BROWSER=chromium|firefox (default chromium). Firefox needs a display and software GL:
+//        LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a ... ; FIREFOX_EXECUTABLE=<path to firefox> (required)
 import { spawn } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -96,7 +99,12 @@ if (!['0', '1'].includes(expectJitValue)) {
 }
 const expectJit = expectJitValue === '1';
 const JIT_WINDOW_MS = 30000;
-const GL_ERROR_PATTERN = /WebGL:|GL_INVALID|INVALID_/;
+const GL_ERROR_PATTERN = /WebGL( warning| error)?:|GL_INVALID|INVALID_/;
+const browserName = process.env.BROWSER ?? 'chromium';
+if (!['chromium', 'firefox'].includes(browserName)) {
+  console.error(`usage error: BROWSER must be chromium or firefox, got "${browserName}"`);
+  process.exit(2);
+}
 const nullVideo = coreOptions.some(([, value]) => value === 'Null');
 const IGNORED_PAGE_ERRORS = [/Wake Lock/i];
 
@@ -130,7 +138,10 @@ const AUDIO_PROBE = () => {
 const readAudioProbe = () => {
   const probe = window.audioProbe;
   for (const data of probe.pending ?? []) {
-    for (const sample of data) probe.peak = Math.max(probe.peak, Math.abs(sample));
+    // Firefox detaches the channel data after use; skip that batch for the peak.
+    try {
+      for (const sample of data) probe.peak = Math.max(probe.peak, Math.abs(sample));
+    } catch {}
   }
   probe.pending = [];
   const context = probe.contexts[0];
@@ -144,7 +155,7 @@ const readAudioProbe = () => {
   };
 };
 
-const { chromium } = createRequire(join(resolve(playwrightDir), 'package.json'))('playwright');
+const { chromium, firefox } = createRequire(join(resolve(playwrightDir), 'package.json'))('playwright');
 const serveScript = join(dirname(fileURLToPath(import.meta.url)), 'serve.mjs');
 
 function startServer(romDir) {
@@ -316,16 +327,37 @@ function withDeadline(promise, ms, label) {
 
 await mkdir(outDir, { recursive: true });
 const server = startServer(dirname(resolve(romFile)));
+// Firefox has no WebGL2 in plain headless mode: run it under xvfb-run with LIBGL_ALWAYS_SOFTWARE=1 and
+// force WebGL on. media.cubeb.sandbox=false lets the AudioContext start (sandboxed audio IPC fails here).
+const FIREFOX_PREFS = {
+  'webgl.force-enabled': true,
+  'webgl.enable-webgl2': true,
+  'media.cubeb.sandbox': false,
+  'media.autoplay.default': 0,
+  'media.autoplay.blocking_policy': 0,
+  'media.autoplay.block-webaudio': false,
+};
+function launchBrowser() {
+  if (browserName === 'firefox') {
+    const executablePath = process.env.FIREFOX_EXECUTABLE;
+    if (!executablePath || !existsSync(executablePath)) {
+      console.error('error: BROWSER=firefox needs FIREFOX_EXECUTABLE=<path to the firefox binary>');
+      process.exit(2);
+    }
+    return firefox.launch({ headless: true, executablePath, firefoxUserPrefs: FIREFOX_PREFS });
+  }
+  return chromium.launch({
+    headless: true,
+    args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--autoplay-policy=no-user-gesture-required'],
+  });
+}
 const consoleLines = [];
 const pageErrors = [];
 let browser;
 let exitCode = 1;
 try {
   const baseUrl = await server.ready;
-  browser = await chromium.launch({
-    headless: true,
-    args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--autoplay-policy=no-user-gesture-required'],
-  });
+  browser = await launchBrowser();
   const page = await browser.newPage({ viewport: { width: 1024, height: 768 } });
   if (expectAudio) await page.addInitScript(AUDIO_PROBE);
   page.on('console', (message) => consoleLines.push(`[${message.type()}] ${message.text()}`));
