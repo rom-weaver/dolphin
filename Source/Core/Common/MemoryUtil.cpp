@@ -26,6 +26,8 @@
 #include <sys/sysctl.h>
 #elif defined __HAIKU__
 #include <OS.h>
+#elif defined(__EMSCRIPTEN__)
+#include <emscripten/heap.h>
 #else
 #include <sys/sysinfo.h>
 #endif
@@ -354,6 +356,9 @@ size_t MemPhysical()
   size_t length = sizeof(size_t);
   sysctl(mib, 2, &physical_memory, &length, nullptr, 0);
   return physical_memory;
+#elif defined(__EMSCRIPTEN__)
+  // No sysinfo() in the Emscripten libc; the wasm heap limit is the real bound.
+  return emscripten_get_heap_max();
 #elif defined __HAIKU__
   system_info sysinfo;
   get_system_info(&sysinfo);

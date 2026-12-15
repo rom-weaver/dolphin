@@ -1143,7 +1143,7 @@ IPCReply NetIPTopDevice::HandleGetInterfaceOptRequest(const IOCtlVRequest& reque
       }
     }
 #elif (defined(__linux__) && !defined(ANDROID)) || defined(__APPLE__) || defined(__FreeBSD__) ||   \
-    defined(__OpenBSD__) || defined(__NetBSD__) || defined(__HAIKU__)
+    defined(__OpenBSD__) || defined(__EMSCRIPTEN__) || defined(__NetBSD__) || defined(__HAIKU__)
     if (!Core::WantsDeterminism())
     {
       if (res_init() == 0)

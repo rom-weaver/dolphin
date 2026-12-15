@@ -178,8 +178,8 @@ void SwitchCurrentThread()
 
 void SetCurrentThreadName(const char* name)
 {
-#if defined(__LIBRETRO__) && defined(__SWITCH2__)
-  // The SDK has no thread-name API.
+#if (defined(__LIBRETRO__) && defined(__SWITCH2__)) || defined(__EMSCRIPTEN__)
+  // No thread-name API (Switch SDK / Emscripten libc lacks pthread_setname_np).
 #elif defined(__APPLE__)
   pthread_setname_np(name);
 #elif defined __FreeBSD__ || defined __OpenBSD__

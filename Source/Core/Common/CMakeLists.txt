@@ -232,6 +232,11 @@ else()
 endif()
 
 if(LIBRETRO AND NINTENDO_SWITCH2)
+elseif(EMSCRIPTEN)
+  target_sources(common PRIVATE
+    Logging/ConsoleListenerNix.cpp
+    MemArenaEmscripten.cpp
+  )
 elseif(ANDROID)
   target_sources(common PRIVATE
     Logging/ConsoleListenerDroid.cpp
