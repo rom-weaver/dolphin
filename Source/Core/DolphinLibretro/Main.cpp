@@ -46,6 +46,9 @@
 #include "DolphinLibretro/Input.h"
 #include "DolphinLibretro/Log.h"
 #include "DolphinLibretro/Common/Options.h"
+#ifdef __EMSCRIPTEN__
+#include "DolphinLibretro/LibretroMemoryCard.h"
+#endif
 #include "DolphinLibretro/Video.h"
 #include "DolphinLibretro/VR.h"
 #include "VideoBackends/OGL/OGLTexture.h"
@@ -760,6 +763,10 @@ size_t retro_get_memory_size(unsigned id)
   auto& memory = Core::System::GetInstance().GetMemory();
   if (id == RETRO_MEMORY_SYSTEM_RAM)
     return memory.GetRamSizeReal();
+#ifdef __EMSCRIPTEN__
+  if (id == RETRO_MEMORY_SAVE_RAM)
+    return LibretroMemoryCard::GetSaveRamSize();
+#endif
   return 0;
 }
 
@@ -768,6 +775,10 @@ void* retro_get_memory_data(unsigned id)
   auto& memory = Core::System::GetInstance().GetMemory();
   if (id == RETRO_MEMORY_SYSTEM_RAM)
     return memory.GetRAM();
+#ifdef __EMSCRIPTEN__
+  if (id == RETRO_MEMORY_SAVE_RAM)
+    return LibretroMemoryCard::GetSaveRam();
+#endif
   return NULL;
 }
 

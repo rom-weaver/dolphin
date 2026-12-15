@@ -16,6 +16,10 @@
 //        changes, not missing details.
 //      EXPECT_JIT=1 fails unless the WebAssembly JIT (dolphin_cpu_core=6) created modules and translated
 //        blocks and rejected none, read from the core's gcw_jit_stat counters (shared memory, so any thread)
+//      EXPECT_SAVE=1 reads the core's save file through EmulatorJS (getSaveFile). It requires a 2 MiB
+//        card with a valid header. It waits for EmulatorJS to persist the save, then runs its
+//        beforeunload handler. IndexedDB must keep the save. It then does a plain page.reload(),
+//        SAVE_RELOADS times (default 1), and requires the same bytes.
 //      FAIL_ON_GL_ERRORS=1 fails when any console message contains "WebGL:", "WebGL warning:",
 //        "WebGL error:", "GL_INVALID" or "INVALID_"
 //      EXPECT_AUDIO_PEAK=1 (with EXPECT_AUDIO=1) also requires a nonzero sample peak, which needs a title
@@ -31,6 +35,7 @@
 //        LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a ... ; FIREFOX_EXECUTABLE=<path to firefox> (required)
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, basename, join, resolve } from 'node:path';
@@ -122,6 +127,18 @@ if (!['0', '1'].includes(expectVolumeValue)) {
   process.exit(2);
 }
 const expectVolume = expectVolumeValue === '1';
+const expectSaveValue = process.env.EXPECT_SAVE ?? '0';
+if (!['0', '1'].includes(expectSaveValue)) {
+  console.error(`usage error: EXPECT_SAVE must be 0 or 1, got "${expectSaveValue}"`);
+  process.exit(2);
+}
+const expectSave = expectSaveValue === '1';
+const saveReloadsValue = process.env.SAVE_RELOADS ?? '1';
+const SAVE_RELOADS = Number(saveReloadsValue);
+if (!Number.isInteger(SAVE_RELOADS) || SAVE_RELOADS < 1) {
+  console.error(`usage error: SAVE_RELOADS must be a positive integer, got "${saveReloadsValue}"`);
+  process.exit(2);
+}
 const JIT_WINDOW_MS = 30000;
 const GL_ERROR_PATTERN = /WebGL( warning| error)?:|GL_INVALID|INVALID_/;
 const browserName = process.env.BROWSER ?? 'chromium';
@@ -416,6 +433,130 @@ async function checkJit(page) {
   return true;
 }
 
+const MEMORY_CARD_BYTES = 2 * 1024 * 1024;
+const MEMORY_CARD_HEADER_BYTES = 0x1fc;
+const MEMORY_CARD_SIZE_MBITS = 0x10;
+const SAVE_PERSIST_MS = 15000;
+const EXIT_SETTLE_MS = 3000;
+
+// Returns why a memory card image is not a valid formatted 251-block card, or null.
+// The header checksums are the additive and inverse 16-bit sums over the first 0x1fc bytes.
+function memoryCardProblem(card) {
+  if (!card) return 'no save file';
+  if (card.length !== MEMORY_CARD_BYTES) return `save file is ${card.length} bytes, expected ${MEMORY_CARD_BYTES}`;
+  let sum = 0;
+  let inverseSum = 0;
+  for (let offset = 0; offset < MEMORY_CARD_HEADER_BYTES; offset += 2) {
+    const word = card.readUInt16BE(offset);
+    sum = (sum + word) & 0xffff;
+    inverseSum = (inverseSum + (word ^ 0xffff)) & 0xffff;
+  }
+  if (sum === 0xffff) sum = 0;
+  if (inverseSum === 0xffff) inverseSum = 0;
+  if (card.readUInt16BE(MEMORY_CARD_HEADER_BYTES) !== sum || card.readUInt16BE(MEMORY_CARD_HEADER_BYTES + 2) !== inverseSum) {
+    return 'memory card header checksum is invalid';
+  }
+  if (card.readUInt16BE(0x22) !== MEMORY_CARD_SIZE_MBITS) return `memory card header size is ${card.readUInt16BE(0x22)} Mbit, expected 16`;
+  return null;
+}
+
+// EmulatorJS saves the core's SAVE_RAM as the game's .srm and returns it here.
+async function readSaveFile(page) {
+  const base64 = await page.evaluate(() => {
+    const save = window.EJS_emulator.gameManager.getSaveFile();
+    if (!save) return null;
+    let binary = '';
+    for (let i = 0; i < save.length; i += 0x8000) binary += String.fromCharCode(...save.subarray(i, i + 0x8000));
+    return btoa(binary);
+  });
+  return base64 === null ? null : Buffer.from(base64, 'base64');
+}
+
+// True when EmulatorJS's IndexedDB copy of the save matches window.ejsSaveRam.
+// The write is asynchronous.
+function isSavePersisted(page) {
+  return page.evaluate(async () => {
+    const manager = window.EJS_emulator.gameManager;
+    const save = window.ejsSaveRam;
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open('/data/saves');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const record = await new Promise((resolve) => {
+      const request = db.transaction('FILE_DATA', 'readonly').objectStore('FILE_DATA').get(manager.getSaveFilePath());
+      request.onsuccess = () => resolve(request.result);
+    });
+    db.close();
+    // IDBFS stores the file as an Int8Array.
+    const stored = record?.contents && new Uint8Array(record.contents.buffer, record.contents.byteOffset, record.contents.length);
+    return Boolean(stored) && stored.length === save.length && save.every((byte, index) => byte === stored[index]);
+  });
+}
+
+// Resolves once IndexedDB holds the core's current save RAM.
+async function waitForPersistedSave(page) {
+  // getSaveFile rewrites the file and queues another persist, so call it once, not per poll.
+  await page.evaluate(() => { window.ejsSaveRam = window.EJS_emulator.gameManager.getSaveFile(); });
+  const deadline = Date.now() + SAVE_PERSIST_MS;
+  while (Date.now() < deadline) {
+    if (await isSavePersisted(page)) return true;
+    await page.waitForTimeout(250);
+  }
+  return false;
+}
+
+// Runs EmulatorJS's beforeunload handler and requires IndexedDB to keep the save.
+// The check needs the idbfs-keep-saves.js pre-js.
+async function checkSaveSurvivesExit(page) {
+  await page.evaluate(() => window.dispatchEvent(new Event('beforeunload')));
+  // Waits past the 1 s core abort, so every queued persist has run.
+  const end = Date.now() + EXIT_SETTLE_MS;
+  while (Date.now() < end) {
+    if (!(await isSavePersisted(page))) return false;
+    await page.waitForTimeout(100);
+  }
+  return true;
+}
+
+// Checks that the save survives EmulatorJS's exit handler and a page reload.
+// A plain reload runs beforeunload, as a user's reload or tab close does.
+// SAVE_RELOADS repeats the reload and requires the same bytes every time.
+async function checkSave(page) {
+  const hashOf = (card) => createHash('sha256').update(card).digest('hex');
+  const before = await readSaveFile(page);
+  const problem = memoryCardProblem(before);
+  if (problem) {
+    console.error(`save check: ${problem}`);
+    return false;
+  }
+  console.log(`save: ${before.length} bytes, valid header, sha256 ${hashOf(before)}`);
+  for (let reload = 1; reload <= SAVE_RELOADS; reload += 1) {
+    if (!(await waitForPersistedSave(page))) {
+      console.error('save check: EmulatorJS did not persist the save file to IndexedDB');
+      return false;
+    }
+    if (!(await checkSaveSurvivesExit(page))) {
+      console.error(`save check: the save was lost from IndexedDB after EmulatorJS's exit handler (before reload ${reload})`);
+      return false;
+    }
+    await page.reload();
+    await page.waitForFunction(() => window.ejsGameStarted === true, null, { timeout: BOOT_TIMEOUT_MS });
+    const after = await readSaveFile(page);
+    const afterProblem = memoryCardProblem(after);
+    if (afterProblem) {
+      console.error(`save check after reload ${reload}: ${afterProblem}`);
+      return false;
+    }
+    console.log(`save after reload ${reload}: sha256 ${hashOf(after)}`);
+    if (!before.equals(after)) {
+      console.error(`save check: the memory card changed across reload ${reload}`);
+      return false;
+    }
+  }
+  return true;
+}
+
 // Keeps the page running, then checks errors, frame progress and timer responsiveness.
 async function runSoak(page, pageErrors) {
   await page.evaluate(() => {
@@ -496,7 +637,7 @@ let exitCode = 1;
 try {
   const baseUrl = await server.ready;
   browser = await launchBrowser();
-  const page = await browser.newPage({ viewport: { width: 1024, height: 768 } });
+  const page = await (await browser.newContext({ viewport: { width: 1024, height: 768 } })).newPage();
   if (expectAudio || expectVolume) await page.addInitScript(AUDIO_PROBE, expectAudio);
   page.on('console', (message) => consoleLines.push(`[${message.type()}] ${message.text()}`));
   page.on('pageerror', (error) => {
@@ -507,7 +648,8 @@ try {
 
   const romUrl = `/roms/${encodeURIComponent(basename(romFile))}`;
   const optionParams = coreOptions.map(([key, value]) => `&opt.${encodeURIComponent(key)}=${encodeURIComponent(value)}`).join('');
-  await page.goto(`${baseUrl}/?core=${encodeURIComponent(core)}&rom=${encodeURIComponent(romUrl)}${optionParams}`);
+  const pageUrl = `${baseUrl}/?core=${encodeURIComponent(core)}&rom=${encodeURIComponent(romUrl)}${optionParams}`;
+  await page.goto(pageUrl);
   // The value is fixed when the document is created, so one read after load is enough.
   if (!(await page.evaluate(() => window.crossOriginIsolated))) {
     throw new Error('page is not cross-origin isolated (check the Cross-Origin-Opener-Policy and Cross-Origin-Embedder-Policy headers)');
@@ -540,6 +682,9 @@ try {
     }
   }
   if (RUN_SECONDS > 0 && !(await withDeadline(runSoak(page, pageErrors), RUN_SECONDS * 1000 + CHECK_DEADLINE_MS, 'run'))) {
+    exitCode = 1;
+  }
+  if (expectSave && !(await withDeadline(checkSave(page), SAVE_RELOADS * (SAVE_PERSIST_MS + BOOT_TIMEOUT_MS) + CHECK_DEADLINE_MS, 'save check'))) {
     exitCode = 1;
   }
 } catch (error) {

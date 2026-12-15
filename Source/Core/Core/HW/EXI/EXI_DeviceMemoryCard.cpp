@@ -34,6 +34,9 @@
 #include "Core/Movie.h"
 #include "Core/System.h"
 #include "DiscIO/Enums.h"
+#if defined(__EMSCRIPTEN__) && defined(__LIBRETRO__)
+#include "DolphinLibretro/LibretroMemoryCard.h"
+#endif
 
 namespace ExpansionInterface
 {
@@ -130,7 +133,16 @@ CEXIMemoryCard::CEXIMemoryCard(Core::System& system, const Slot slot, bool gci_f
   // card_id = 0xc243;
   m_card_id = 0xc221;  // It's a Nintendo brand memcard
 
+#if defined(__EMSCRIPTEN__) && defined(__LIBRETRO__)
+  if (slot == Slot::A)
+  {
+    // Slot A lives in the frontend's save RAM, which the frontend persists as the .srm.
+    m_memory_card = std::make_unique<LibretroMemoryCard>(slot, header_data.m_encoding != 0);
+  }
+  else if (gci_folder)
+#else
   if (gci_folder)
+#endif
   {
     SetupGciFolder(header_data);
   }
