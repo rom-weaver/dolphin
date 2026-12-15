@@ -126,6 +126,15 @@ EJS_DATA_DIR=... PLAYWRIGHT_DIR=... SYSTEM_ZIP=$OUT_DIR/dolphin-sys.zip CORE_OPT
 
 On Emscripten the CPU core defaults to `WasmJit` (`dolphin_cpu_core=6`, "WebAssembly JIT (Recommended)").
 It is ported from gamecube-webgpu (`Source/Core/Core/PowerPC/WasmJit/`).
+The port is clang-formatted, so a plain diff against upstream is noisy.
+Format upstream's `src/WasmJit.cpp` with `Source/.clang-format` first, from the repository root:
+
+```sh
+git -C <gamecube-webgpu> show 833644c0581bdfa31dde738074c3b977d511468f:src/WasmJit.cpp \
+  | uvx --from clang-format==19.1.7 clang-format --style=file:Source/.clang-format --assume-filename=WasmJit.cpp \
+  | diff -u - Source/Core/Core/PowerPC/WasmJit/WasmJit.cpp
+```
+
 `dolphin_cpu_core=5` selects Cached Interpreter.
 
 Hot blocks are translated into WebAssembly modules.
