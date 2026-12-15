@@ -55,6 +55,33 @@ Audio: Dolphin pushes samples from its central processing unit (CPU) thread.
 The EmulatorJS audio driver (rwebaudio) runs on the main thread.
 The core queues off-main-thread samples (Emscripten only) and `retro_run` drains them on the main thread.
 
+## Make a release
+
+For a maintainer. Commit first, so the printed source commit matches the binaries.
+
+```sh
+export OUT_DIR="$(node Tools/emulatorjs/paths.mjs out)"
+Tools/emulatorjs/build-dolphin.sh                                   # build the core and dolphin-sys.zip
+SYSTEM_ZIP="$OUT_DIR/dolphin-sys.zip" EJS_DATA_DIR=... PLAYWRIGHT_DIR=... \
+  Tools/emulatorjs/boot-test.mjs dolphin <rom-file> <test-out-dir>  # gate, with the gate run's checks
+Tools/emulatorjs/package-release.sh "$OUT_DIR" "$OUT_DIR/release"   # copies assets, writes SHA256SUMS
+git tag <tag> && git push <remote> <tag>
+gh release create <tag> "$OUT_DIR"/release/* --repo rom-weaver/dolphin
+```
+
+`package-release.sh` copies `dolphin-thread-wasm.data`, `dolphin.json`, `dolphin-sys.zip`, `NOTICE` and
+`THIRD_PARTY_NOTICES` flat into the release directory. It also writes `SOURCE`, which names the source commit, and
+`SHA256SUMS`. It stops when:
+
+- an input is missing;
+- tracked files have uncommitted changes;
+- the release directory holds an input.
+
+It uses no network. Build from the packaged commit; the script cannot check which commit built the binaries.
+
+`OUT_DIR` is the build output directory (see the top of this file). Update `THIRD_PARTY_NOTICES` when `Externals/` or
+the pinned RetroArch changes.
+
 ## Disc size
 
 Prefer RVZ (compressed) over a raw ISO. EmulatorJS downloads the whole file into one array and
