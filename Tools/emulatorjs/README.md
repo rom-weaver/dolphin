@@ -261,7 +261,7 @@ IndexedDB must still hold the same bytes 3 s later.
 The check runs every time, so a missing guard always fails.
 It then does a plain `page.reload()` and requires the same bytes.
 `SAVE_RELOADS=<n>` (default 1) repeats the reload.
-After the reload it also fails on any page error other than the Wake Lock denial.
+It also fails on any page error raised from the start of the save check through the reloads, other than the Wake Lock denial.
 EmulatorJS's exit handler runs once per reload: the check clears `EJS_emulator.started` after running it, so the real
 reload does not run it again on the unmounted folder.
 

@@ -400,12 +400,12 @@ async function checkBootFailure(page, pageStart) {
   const consoleMessage = () => consoleLines.map((line) => BOOT_FAILURE_LINE.exec(line)?.[1]).find(Boolean);
   const hasStarted = () => consoleLines.some((line) => line.includes('EJS_onGameStart'));
   let startedAt = null;
-  const expired = () => {
-    if (startedAt === null && hasStarted()) startedAt = Date.now();
-    return startedAt === null ? Date.now() - pageStart > BOOT_TIMEOUT_MS : Date.now() - startedAt > BOOT_FAILURE_WINDOW_MS;
-  };
+  const windowEnded = () =>
+    startedAt === null ? Date.now() - pageStart > BOOT_TIMEOUT_MS : Date.now() - startedAt > BOOT_FAILURE_WINDOW_MS;
   let message = consoleMessage() ?? (await readReport());
-  while (!message && !expired()) {
+  while (!message) {
+    if (startedAt === null && hasStarted()) startedAt = Date.now();
+    if (windowEnded()) break;
     await page.waitForTimeout(BOOT_FAILURE_POLL_MS);
     message = consoleMessage() ?? (await readReport());
   }
@@ -623,7 +623,7 @@ async function checkSaveSurvivesExit(page) {
 }
 
 // Checks that the save survives EmulatorJS's exit handler and a page reload.
-// A plain reload runs beforeunload, as a user's reload or tab close does.
+// The exit handler runs once per reload, before the plain page.reload(), as on a user's reload.
 // SAVE_RELOADS repeats the reload and requires the same bytes every time.
 async function checkSave(page) {
   const hashOf = (card) => createHash('sha256').update(card).digest('hex');
@@ -668,8 +668,8 @@ async function matchesReference(browser, screenshot) {
   return isMatch;
 }
 
-function noPageErrors(phase) {
-  const errors = pageErrors.filter((text) => !IGNORED_PAGE_ERRORS.some((pattern) => pattern.test(text)));
+function noPageErrors(phase, raised = pageErrors) {
+  const errors = raised.filter((text) => !IGNORED_PAGE_ERRORS.some((pattern) => pattern.test(text)));
   if (errors.length) console.error(`page errors during ${phase}:\n${errors.join('\n')}`);
   return errors.length === 0;
 }
@@ -716,10 +716,11 @@ function withDeadline(promise, ms, label) {
   return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
 }
 
-// The page listener stays across reloads, so the page error check also covers the post-reload page.
+// The page listener stays across reloads, so this also catches page errors on the reloaded pages.
 async function checkSaveAndErrors(page) {
+  const firstError = pageErrors.length;
   const saved = await withDeadline(checkSave(page), SAVE_RELOADS * (SAVE_PERSIST_MS + BOOT_TIMEOUT_MS) + CHECK_DEADLINE_MS, 'save check');
-  return noPageErrors('save check') && saved;
+  return noPageErrors('save check and reload', pageErrors.slice(firstError)) && saved;
 }
 
 // Boots the game, then runs the checks the environment asks for. Returns the exit code.
@@ -757,7 +758,8 @@ async function runGameChecks(page, browser) {
 await mkdir(outDir, { recursive: true });
 const server = startServer(dirname(resolve(romFile)));
 // Firefox has no WebGL2 in plain headless mode: run it under xvfb-run with LIBGL_ALWAYS_SOFTWARE=1 and
-// force WebGL on. media.cubeb.sandbox=false lets the AudioContext start (sandboxed audio IPC fails here).
+// force WebGL on. media.cubeb.sandbox=false turns off sandboxed audio IPC, which fails here; under xvfb
+// the AudioContext still stays suspended.
 const FIREFOX_PREFS = {
   'webgl.force-enabled': true,
   'webgl.enable-webgl2': true,
