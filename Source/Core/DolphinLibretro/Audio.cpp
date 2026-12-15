@@ -139,9 +139,9 @@ void Init()
 }
 
 #ifdef __EMSCRIPTEN__
-// The frontend's audio driver (EmulatorJS rwebaudio) lives on the main thread, so samples from
-// Dolphin's CPU thread are queued here and handed to batch_cb from retro_run.
-static constexpr size_t QUEUE_CAP_SAMPLES = 24000;  // ~0.5 s of stereo frames at 48 kHz
+// The RetroArch web audio driver (rwebaudio) runs on the main thread. Samples from Dolphin's
+// central processing unit (CPU) thread are queued here and handed to batch_cb from retro_run.
+static constexpr size_t QUEUE_CAP_SAMPLES = 24000;  // 0.5 s of stereo frames at 48 kHz
 static std::mutex g_queue_mutex;
 static std::deque<s16> g_queue;  // interleaved stereo s16
 static unsigned g_queue_drop_log{0};

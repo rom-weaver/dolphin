@@ -151,8 +151,8 @@ int main(int argc, char** argv)
   for (int i = 0; i < frames; i++)
     retro_run();
   const double dt = now() - t0;
-  // Null video draws nothing, so audio is the liveness signal. Count only audio from the run,
-  // not from teardown; the CPU thread keeps pushing after the loop ends.
+  // Null video draws nothing, so audio is the liveness signal. Count only audio from the run, not
+  // teardown. The central processing unit (CPU) thread keeps pushing after the loop ends.
   const unsigned long run_audio_frames = g_audio_frames;
 
   printf("ran %d frames in %.3f s = %.2f frames/s; emulated speed %.1f%% (core fps %.2f); "

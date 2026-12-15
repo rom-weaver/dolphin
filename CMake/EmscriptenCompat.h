@@ -7,9 +7,7 @@
 #pragma once
 #ifdef __EMSCRIPTEN__
 // xxhash.h includes <arm_neon.h> inside its extern "C" block when built with -msimd128.
-// That header is a SIMD Everywhere (SIMDe) shim that pulls in libc++ and emscripten.h.
-// Templates cannot have C linkage. This read MUST come first at file scope, so the include
-// guard skips it there.
+// Templates cannot have C linkage, so this read MUST come first at file scope.
 #if defined(__cplusplus) && defined(__wasm_simd128__)
 #include <arm_neon.h>
 #endif

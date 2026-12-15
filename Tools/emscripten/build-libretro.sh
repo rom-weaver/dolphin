@@ -5,7 +5,7 @@
 #
 # Usage: Tools/emscripten/build-libretro.sh <build-dir>
 # Env:   EMSDK_VERSION (default 3.1.74), JOBS (default nproc), BUILD_TYPE (default Release)
-# Without EMSDK or a working emcmake, the script re-executes under
+# When EMSDK is unset and emcmake does not run, the script re-executes under
 # `mise exec emsdk@$EMSDK_VERSION`.
 set -euo pipefail
 

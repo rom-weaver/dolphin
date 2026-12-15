@@ -27,8 +27,12 @@ Tools/emulatorjs/build-dolphin.sh [emscripten-build-dir]   # default $OUT_DIR/bu
 ```
 
 Runs `Tools/emscripten/build-libretro.sh` into that dir, then `build-core.sh` with `INITIAL_HEAP=1073741824`
-and core name `dolphin`. Extensions are the GameCube formats (elf, dol, gcm, iso, tgc, ciso, gcz, rvz, wia);
-Wii formats (wbfs, wad) are not offered. `m3u` is left out on purpose: EmulatorJS 4.2.3 replaces the loaded file with a generated `<name>-0.cue` when the core lists m3u or cue, and Dolphin then cannot boot it. Also writes `$OUT_DIR/dolphin-sys.zip`.
+and core name `dolphin`. Also writes `$OUT_DIR/dolphin-sys.zip`.
+
+Extensions are the GameCube formats (elf, dol, gcm, iso, tgc, ciso, gcz, rvz, wia).
+Wii formats (wbfs, wad) are not offered. `m3u` is left out on purpose.
+When a core lists m3u or cue, EmulatorJS 4.2.3 replaces the loaded file with generated `<name>-0.cue`.
+Dolphin cannot boot that file.
 
 System zip layout: `dolphin-emu/Sys/...` (from `Data/Sys`), with no directory entries (`zip -r -D`).
 A directory entry makes the EmulatorJS file writer throw an uncaught `ErrnoError` and the game never starts.
@@ -36,10 +40,11 @@ The page maps it with `EJS_externalFiles = { '/home/web_user/retroarch/system/':
 trailing-slash key means "extract the archive into this directory".
 
 Core output URLs EmulatorJS requests (serve.mjs overlays `$OUT_DIR` on the data dir):
-`/cores/<name>-thread-wasm.data` and `/cores/reports/<name>.json`. A missing file 404s and EmulatorJS
-falls back to its CDN.
+`/cores/<name>-thread-wasm.data` and `/cores/reports/<name>.json`. A missing file 404s, and EmulatorJS
+falls back to its content delivery network (CDN).
 
-Audio: Dolphin pushes samples from its CPU thread, but the rwebaudio driver lives on the main thread.
+Audio: Dolphin pushes samples from its central processing unit (CPU) thread.
+The EmulatorJS audio driver (rwebaudio) runs on the main thread.
 The core queues off-main-thread samples (Emscripten only) and `retro_run` drains them on the main thread.
 
 ## Proof core: the NES `fceumm` fork (`fceumm_local`)
@@ -57,8 +62,8 @@ EJS_DATA_DIR=/path/to/emulatorjs/4.2.3/data Tools/emulatorjs/serve.mjs --port 80
 
 `--system-zip <file>` (or `SYSTEM_ZIP`) serves the file at `/system.zip` and sets `EJS_externalFiles`.
 `opt.<key>=<value>` query pairs become `EJS_defaultOptions`. The test page always sets
-`EJS_disableLocalStorage = true`: otherwise EmulatorJS does not apply `EJS_defaultOptions` before the core
-loads, and the core starts with its own defaults.
+`EJS_disableLocalStorage = true`. Without it, EmulatorJS does not apply `EJS_defaultOptions` before the core
+loads. The core then starts with its own defaults.
 
 ## Headless boot test
 
@@ -71,9 +76,9 @@ Writes `screenshot.png` and `console.log` to `<out-dir>`.
 Exits non-zero if the game-start event does not fire or the screenshot is blank.
 `EXPECT_AUDIO=1` also checks the audio path (running context, clock advancing, sample batches arriving).
 `SYSTEM_ZIP=<file>` and `CORE_OPTIONS=key=value,key=value` pass the system zip and core options to the page
-(any option value `Null` skips the blank-screenshot check). `RUN_SECONDS=<n>` (default 0, off) keeps running
-n seconds after game start, then fails on any page error (except the Wake Lock denial), on an emulator frame
-count that did not advance, or when page timers stopped; it logs the max lag of a 50 ms timer.
+(any option value `Null` skips the blank-screenshot check). `RUN_SECONDS=<n>` (default 0, off) keeps the page
+running n seconds after game start. It fails on any page error except the Wake Lock denial. It also fails
+when the emulator frame count does not advance or page timers stop. It logs the max lag of a 50 ms timer.
 
 Dolphin gate run:
 
