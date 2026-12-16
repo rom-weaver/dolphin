@@ -44,6 +44,10 @@
 //      Then the canvas must still show a picture. A Null video core (CORE_OPTIONS, see above) skips it.
 //      BROWSER=chromium|firefox (default chromium). Firefox needs a display and software GL:
 //        LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a ... ; FIREFOX_EXECUTABLE=<path to firefox> (required)
+//      EJS_DEBUG=1 turns on EmulatorJS debug mode, so the core's own log lines (such as [dolphin-perf])
+//        reach console.log in the out dir.
+//      CHROMIUM_EXECUTABLE=<path> runs that Chrome or Chromium instead of Playwright's own download
+//        (for example Chrome for Testing, when Playwright's download host is unreachable).
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -872,6 +876,7 @@ function launchBrowser() {
   }
   return chromium.launch({
     headless: true,
+    executablePath: process.env.CHROMIUM_EXECUTABLE || undefined,
     args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--autoplay-policy=no-user-gesture-required'],
   });
 }
@@ -896,10 +901,12 @@ try {
     pageErrors.push(error.stack || error.message);
   });
   page.on('requestfailed', (request) => consoleLines.push(`[requestfailed] ${request.url()}`));
+  page.on('crash', () => consoleLines.push('[crash] the page crashed'));
 
   const romUrl = `/roms/${encodeURIComponent(basename(romFile))}`;
   const optionParams = coreOptions.map(([key, value]) => `&opt.${encodeURIComponent(key)}=${encodeURIComponent(value)}`).join('');
-  const pageUrl = `${baseUrl}/?core=${encodeURIComponent(core)}&rom=${encodeURIComponent(romUrl)}${optionParams}`;
+  const debugParam = process.env.EJS_DEBUG === '1' ? '&debug=1' : '';
+  const pageUrl = `${baseUrl}/?core=${encodeURIComponent(core)}&rom=${encodeURIComponent(romUrl)}${optionParams}${debugParam}`;
   const pageStart = Date.now();
   await page.goto(pageUrl);
   // The value is fixed when the document is created, so one read after load is enough.

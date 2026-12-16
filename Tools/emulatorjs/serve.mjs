@@ -37,6 +37,8 @@ const testPage = (systemZip) => `<!doctype html>
   window.EJS_pathtodata = '/';
   window.EJS_threads = true;
   window.EJS_startOnLoaded = true;
+  // ?debug=1: EmulatorJS logs the core's output to the console.
+  if (params.get('debug') === '1') window.EJS_DEBUG_XX = true;
   // Without this, core options saved/defaulted by EmulatorJS do not reach the core at load.
   window.EJS_disableLocalStorage = true;
   const defaultOptions = {};

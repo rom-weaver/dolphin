@@ -6,7 +6,7 @@ set -euo pipefail
 
 usage() {
   echo "usage: $0 <core-archive.a> <name>" >&2
-  echo "env: PTHREAD_POOL_SIZE STACK_SIZE INITIAL_HEAP HAVE_CHD HAVE_AL AUDIO ASYNC" >&2
+  echo "env: PTHREAD_POOL_SIZE STACK_SIZE INITIAL_HEAP HAVE_CHD HAVE_AL AUDIO ASYNC PROXY_TO_PTHREAD" >&2
   echo "     CORE_EXTENSIONS (comma list, default empty) CORE_SAVE_EXT (default srm) OUT_DIR DEPS_DIR" >&2
   echo "     EXTRA_EMCC_FLAGS (extra emcc flags, e.g. link settings, for this core only)" >&2
   exit 2
@@ -34,6 +34,10 @@ case "$AUDIO" in
   *) die "AUDIO must be rwebaudio or none: $AUDIO" ;;
 esac
 ASYNC=${ASYNC:-0}
+# PROXY_TO_PTHREAD=1 runs RetroArch and the core on a worker with the canvas as an OffscreenCanvas,
+# so the page thread stays free. The core then needs --pre-js proxy-exports.js.
+PROXY_TO_PTHREAD=${PROXY_TO_PTHREAD:-0}
+case "$PROXY_TO_PTHREAD" in 0 | 1) ;; *) die "PROXY_TO_PTHREAD must be 0 or 1: $PROXY_TO_PTHREAD" ;; esac
 # Read by emcc on every compile and link; "-s" link settings are ignored when compiling.
 EXTRA_EMCC_FLAGS=${EXTRA_EMCC_FLAGS:-}
 CORE_EXTENSIONS=${CORE_EXTENSIONS:-}
@@ -61,6 +65,7 @@ make_args=(
   ASYNC="$ASYNC" HAVE_AL="$HAVE_AL" HAVE_RWEBAUDIO="$HAVE_RWEBAUDIO" HAVE_OPENGLES3=1
   STACK_SIZE="$STACK_SIZE" INITIAL_HEAP="$INITIAL_HEAP" TARGET="${name}_libretro.js"
 )
+[ "$PROXY_TO_PTHREAD" = 0 ] || make_args+=(PROXY_TO_PTHREAD=1)
 
 # Apply per file, so a reused tree with an older patch still gets new files.
 for patch in "$TOOLS_DIR"/patches/*.patch; do

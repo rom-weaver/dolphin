@@ -78,6 +78,10 @@ public:
 #ifdef __LIBRETRO__
   void StopGpuLoop();
 #endif
+#ifdef __EMSCRIPTEN__
+  // Whether the last RunGpuLoop() gave up because its time budget ran out (for the speed readout).
+  bool LastGpuLoopRanOutOfTime() const { return m_last_gpu_loop_out_of_time; }
+#endif
 
 private:
   void RefreshConfig();
@@ -96,6 +100,9 @@ private:
   // Whether the frontend thread has run the GPU loop since Init(). If not, nothing
   // finishes the loop, so a flush from the emu thread never returns.
   std::atomic<bool> m_gpu_loop_ran{false};
+#endif
+#ifdef __EMSCRIPTEN__
+  bool m_last_gpu_loop_out_of_time = false;
 #endif
 
   Common::Flag m_emu_running_state;

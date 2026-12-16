@@ -52,8 +52,39 @@ Core output URLs EmulatorJS requests (serve.mjs overlays `$OUT_DIR` on the data 
 falls back to its content delivery network (CDN).
 
 Audio: Dolphin pushes samples from its central processing unit (CPU) thread.
-The EmulatorJS audio driver (rwebaudio) runs on the main thread.
-The core queues off-main-thread samples (Emscripten only) and `retro_run` drains them on the main thread.
+The EmulatorJS audio driver (rwebaudio) runs on the page thread; its functions are proxied there.
+The core queues samples from other threads (Emscripten only) and `retro_run` drains them.
+
+### Threads (`PROXY_TO_PTHREAD`)
+
+`build-dolphin.sh` builds with `PROXY_TO_PTHREAD=1` by default (`PROXY_TO_PTHREAD=0` builds the old layout).
+RetroArch, `retro_run`, Dolphin's GPU loop and WebGL then run on a worker thread ("program thread"), and
+the page thread only handles input, audio and EmulatorJS's own UI. A slow frame no longer freezes the page.
+
+- `patches/retroarch-worker-thread.patch` starts the program thread from `main()` with the canvas
+  transferred as an `OffscreenCanvas`. Chrome needs the page thread free while a worker creates its WebGL
+  context, so the thread starts at `postRun` (before EmulatorJS's first export calls) and creates the
+  context once, keeping it for the page's lifetime.
+- EmulatorJS calls exports such as `get_core_options` synchronously. `proxy-exports.js` points them at
+  `ejs_proxy_*` wrappers that run the call on the program thread between frames and wait for it.
+- The program thread waits for the page's `requestAnimationFrame`, but a frame that took longer than one
+  refresh does not wait for another.
+- RetroArch writes `/screenshot.png` under another name and renames it, because EmulatorJS reads the file
+  from the page thread as soon as it exists.
+
+## Speed
+
+The core prints a `[dolphin-perf]` line to the browser console every 5 s: game speed against full speed
+(emulated video fields per second), frames per second, `retro_run` calls per second and their length, the
+GPU loop's share, how often it ran out of time, and which thread runs it. EmulatorJS forwards core output to
+the console only in debug mode (`?debug=1` on the test page, `EJS_DEBUG=1` for the boot test).
+
+`perf-bench/` is a small GameCube program that loads the CPU (integer, memory and paired-single work) and the
+graphics pipe (3,000 triangles a frame) like a game. Build it with devkitPPC (`perf-bench/build.sh <out-dir>`,
+for example in the `devkitpro/devkitppc` container). The `EmulatorJS core speed` workflow
+(`.github/workflows/emulatorjs-perf.yml`) builds it and both thread layouts, runs each for 60 s in headless
+Chrome and lists the `[dolphin-perf]` lines in the job summary. The runners render with SwiftShader, so compare
+the layouts with each other, not with a browser on a real GPU.
 
 ## Make a release
 
@@ -183,6 +214,9 @@ turns the picture black or clips it. The first readback can be black for an unkn
 `FAIL_ON_GL_ERRORS=1` fails when any console message contains `WebGL:`, `WebGL warning:`, `WebGL error:`,
 `GL_INVALID` or `INVALID_`.
 Accepted values are 0 (default) and 1.
+
+`EJS_DEBUG=1` turns on EmulatorJS debug mode, so the core's log lines (such as `[dolphin-perf]`) reach
+`console.log` in the out dir. `CHROMIUM_EXECUTABLE=<path>` runs that Chrome instead of Playwright's download.
 
 ### Firefox
 
