@@ -81,6 +81,8 @@ public:
 #ifdef __EMSCRIPTEN__
   // Whether the last RunGpuLoop() gave up because its time budget ran out (for the speed readout).
   bool LastGpuLoopRanOutOfTime() const { return m_last_gpu_loop_out_of_time; }
+  // Time the last RunGpuLoop spent working, as opposed to waiting for the CPU thread.
+  double LastGpuLoopBusyMs() const { return m_last_gpu_loop_busy_ms; }
 #endif
 
 private:
@@ -103,6 +105,7 @@ private:
 #endif
 #ifdef __EMSCRIPTEN__
   bool m_last_gpu_loop_out_of_time = false;
+  double m_last_gpu_loop_busy_ms = 0.0;
 #endif
 
   Common::Flag m_emu_running_state;

@@ -18,6 +18,7 @@
 #include "Common/FPURoundMode.h"
 #include "Common/MemoryUtil.h"
 #include "Common/MsgHandler.h"
+#include "Common/ScopeGuard.h"
 
 #include "Core/Config/MainSettings.h"
 #include "Core/ConfigManager.h"
@@ -344,9 +345,15 @@ void FifoManager::RunGpuLoop()
       (emscripten_is_main_browser_thread() ? WEB_GPU_LOOP_BUDGET : WEB_WORKER_GPU_LOOP_BUDGET);
   const auto out_of_time = [deadline] { return std::chrono::steady_clock::now() >= deadline; };
   m_last_gpu_loop_out_of_time = false;
+  std::chrono::steady_clock::duration busy{};
 #endif
   m_gpu_mainloop.Run(
       [&, this] {
+#ifdef __EMSCRIPTEN__
+        const auto busy_start = std::chrono::steady_clock::now();
+        Common::ScopeGuard count_busy{
+            [&] { busy += std::chrono::steady_clock::now() - busy_start; }};
+#endif
 #ifdef __LIBRETRO__
         if (m_stop_gpu_loop_requested.load())
           m_gpu_mainloop.Stop(Common::BlockingLoop::StopMode::NonBlock);
@@ -474,6 +481,9 @@ void FifoManager::RunGpuLoop()
         }
       },
       GPU_LOOP_SLEEP_MS);
+#ifdef __EMSCRIPTEN__
+  m_last_gpu_loop_busy_ms = std::chrono::duration<double, std::milli>(busy).count();
+#endif
 #ifdef __LIBRETRO__
   m_stop_gpu_loop_requested.store(false);
 #endif

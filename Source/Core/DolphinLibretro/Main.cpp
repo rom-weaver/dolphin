@@ -189,13 +189,13 @@ namespace PerfReadout
 constexpr auto INTERVAL = std::chrono::seconds(5);
 static std::chrono::steady_clock::time_point s_window_start;
 static u32 s_runs = 0, s_gpu_loops = 0, s_out_of_time = 0;
-static double s_run_ms = 0.0, s_gpu_ms = 0.0;
+static double s_run_ms = 0.0, s_gpu_ms = 0.0, s_gpu_busy_ms = 0.0;
 
 static void Reset(std::chrono::steady_clock::time_point now)
 {
   s_window_start = now;
   s_runs = s_gpu_loops = s_out_of_time = 0;
-  s_run_ms = s_gpu_ms = 0.0;
+  s_run_ms = s_gpu_ms = s_gpu_busy_ms = 0.0;
 }
 
 static void Count(Core::System& system, std::chrono::steady_clock::time_point run_start,
@@ -211,6 +211,7 @@ static void Count(Core::System& system, std::chrono::steady_clock::time_point ru
   {
     s_gpu_loops++;
     s_gpu_ms += ms(gpu_end - gpu_start).count();
+    s_gpu_busy_ms += system.GetFifo().LastGpuLoopBusyMs();
     if (system.GetFifo().LastGpuLoopRanOutOfTime())
       s_out_of_time++;
   }
@@ -225,9 +226,10 @@ static void Count(Core::System& system, std::chrono::steady_clock::time_point ru
   // emscripten_log goes straight to the browser console. EmulatorJS forwards printf output only in
   // its debug mode, so this line shows in a normal page too.
   emscripten_log(EM_LOG_CONSOLE | EM_LOG_INFO, "[dolphin-perf] game speed %.0f%% (%.1f of %.1f fields/s), "
-         "%.1f retro_run/s at %.1f ms, GPU loop %.1f ms, out of time in %.0f%% of loops, %s",
+         "%.1f retro_run/s at %.1f ms, GPU loop %.1f ms (%.1f ms working), out of time in %.0f%% of loops, %s",
          100.0 * speed, speed * target, target, s_runs / seconds,
          s_runs ? s_run_ms / s_runs : 0.0, s_gpu_loops ? s_gpu_ms / s_gpu_loops : 0.0,
+         s_gpu_loops ? s_gpu_busy_ms / s_gpu_loops : 0.0,
          s_gpu_loops ? 100.0 * s_out_of_time / s_gpu_loops : 0.0,
          emscripten_is_main_browser_thread() ? "page thread" : "frontend thread");
   Reset(gpu_end);
