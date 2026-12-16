@@ -170,7 +170,12 @@ static struct retro_core_option_v2_definition option_defs[] = {
       { "0.0", "Unlimited" },
       { nullptr, nullptr }
     },
+#ifdef __EMSCRIPTEN__
+    // The browser frontend runs frames back to back on its own thread, so the core paces itself.
+    "1.0"
+#else
     "0.0"
+#endif
   },
   {
     Libretro::Options::core::MAIN_CPU_THREAD,

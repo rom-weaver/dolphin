@@ -27,20 +27,19 @@ index bf3af3c..32d4f71 100644
  autoAddDeps(LibraryRWebAudio, '$RWA');
  addToLibrary(LibraryRWebAudio);
 diff --git a/frontend/drivers/platform_emulatorjs.c b/frontend/drivers/platform_emulatorjs.c
-index c7bf18b..2ea8213 100644
+index c7bf18b..62e7cf4 100644
 --- a/frontend/drivers/platform_emulatorjs.c
 +++ b/frontend/drivers/platform_emulatorjs.c
-@@ -91,6 +91,9 @@ typedef struct
+@@ -91,6 +91,8 @@ typedef struct
     pthread_t program_thread_id;
     emscripten_lock_t raf_lock;
     emscripten_condvar_t raf_cond;
 +   /* animation frames seen by the browser thread, and the last one the program thread used */
 +   uint32_t raf_count;
-+   uint32_t raf_seen;
  #endif
     uint64_t memory_used;
     uint64_t memory_limit;
-@@ -161,10 +164,25 @@ void set_vsync(int enabled)
+@@ -161,10 +163,25 @@ void set_vsync(int enabled)
  
  /* javascript callbacks */
  
@@ -66,7 +65,7 @@ index c7bf18b..2ea8213 100644
     if (!emscripten_platform_data)
        return;
     PLATFORM_SETVAL(u32, &emscripten_platform_data->canvas_width,        width);
-@@ -343,10 +361,24 @@ static void set_raf_interval(void *data)
+@@ -343,10 +360,17 @@ static void set_raf_interval(void *data)
     emscripten_set_main_loop_timing(EM_TIMING_RAF, (int)data);
  }
  
@@ -74,25 +73,19 @@ index c7bf18b..2ea8213 100644
 +
  void platform_emscripten_wait_for_frame(void)
  {
-+   /* Wait only when no animation frame came while this frame ran, so a slow frame doesn't lose */
-+   /* a whole extra frame. Page calls into EmulatorJS's exports run here, between frames. */
-    if (emscripten_platform_data->raf_interval)
+-   if (emscripten_platform_data->raf_interval)
 -      emscripten_condvar_waitinf(&emscripten_platform_data->raf_cond, &emscripten_platform_data->raf_lock);
-+   {
-+      while (emscripten_atomic_load_u32(&emscripten_platform_data->raf_count) == emscripten_platform_data->raf_seen)
-+      {
-+         if (ejs_export_queue)
-+            emscripten_proxy_execute_queue(ejs_export_queue);
-+         emscripten_condvar_wait(&emscripten_platform_data->raf_cond, &emscripten_platform_data->raf_lock, 2000000LL);
-+      }
-+   }
++   /* Frames run back to back. The Dolphin core paces itself (its emulation speed defaults to 100%
++    * in the browser): retro_run waits until the emulated CPU ends a video field, and the CPU thread
++    * is paused between retro_run calls, so any wait here is time the game loses. Waiting for the
++    * page's requestAnimationFrame cost about a quarter of the speed in headless Chrome. */
++   /* Page calls into EmulatorJS's exports run here, between frames. */
 +   if (ejs_export_queue)
 +      emscripten_proxy_execute_queue(ejs_export_queue);
-+   emscripten_platform_data->raf_seen = emscripten_atomic_load_u32(&emscripten_platform_data->raf_count);
  }
  
  #else
-@@ -744,29 +776,149 @@ static int thread_main(int argc, char *argv[])
+@@ -744,29 +768,149 @@ static int thread_main(int argc, char *argv[])
  
  static int _main_argc;
  static char** _main_argv;
@@ -245,7 +238,7 @@ index c7bf18b..2ea8213 100644
     
     int ret = 0;
     uint32_t system_info;
-@@ -839,17 +991,52 @@ int main(int argc, char *argv[])
+@@ -839,17 +983,52 @@ int main(int argc, char *argv[])
     /* instead, we run the RetroArch main loop with setImmediate and just wait on a signal if we need RAF */
     emscripten_lock_init(&emscripten_platform_data->raf_lock);
     emscripten_condvar_init(&emscripten_platform_data->raf_cond);
@@ -369,7 +362,7 @@ index d19b3a1..bcc030d 100644
     {
        RARCH_ERR("[EMSCRIPTEN/WebGL]: Failed to initialize webgl\n");
 diff --git a/retroarch.c b/retroarch.c
-index 505f4ec..fd4806d 100644
+index 505f4ec..9071ba8 100644
 --- a/retroarch.c
 +++ b/retroarch.c
 @@ -6029,13 +6029,24 @@ void emscripten_mainloop(void)
@@ -397,6 +390,31 @@ index 505f4ec..fd4806d 100644
        EJS_PENDING_SCREENSHOT = false;
     }
     if (EJS_PAUSED && !EJS_MAINLOOP_PAUSED) {
+@@ -6062,7 +6073,14 @@ void emscripten_mainloop(void)
+     * we want to avoid this.
+     * 2. The GL context is lost and hasn't been recovered yet. */
+    if (platform_emscripten_should_drop_iter())
++   {
++#ifdef PROXY_TO_PTHREAD
++      /* Frames run back to back on this thread, so idle instead of spinning while hidden. */
++      platform_emscripten_wait_for_frame();
++      retro_sleep(16);
++#endif
+       return;
++   }
+ 
+ #ifdef HAVE_RWEBAUDIO
+    rwebaudio_recalibrate_time();
+@@ -6113,8 +6131,7 @@ void emscripten_mainloop(void)
+    task_queue_check();
+ 
+ #ifdef PROXY_TO_PTHREAD
+-   /* sync with requestAnimationFrame on browser thread if vsync is on */
+-   /* performance seems better with this wait at the end of the iter */
++   /* runs the page's export calls; see platform_emscripten_wait_for_frame */
+    platform_emscripten_wait_for_frame();
+ #endif
+ 
 diff --git a/runloop.c b/runloop.c
 index 620e7b0..0e19103 100644
 --- a/runloop.c

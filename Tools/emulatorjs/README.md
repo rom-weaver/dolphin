@@ -67,8 +67,10 @@ the page thread only handles input, audio and EmulatorJS's own UI. A slow frame 
   context once, keeping it for the page's lifetime.
 - EmulatorJS calls exports such as `get_core_options` synchronously. `proxy-exports.js` points them at
   `ejs_proxy_*` wrappers that run the call on the program thread between frames and wait for it.
-- The program thread waits for the page's `requestAnimationFrame`, but a frame that took longer than one
-  refresh does not wait for another.
+- Frames run back to back: the program thread does not wait for the page's `requestAnimationFrame`.
+  Dolphin's emulation speed defaults to 100% in the browser, so the core paces itself, and the emulated CPU
+  is paused between `retro_run` calls, so any wait there was lost game time (about a quarter of the speed
+  in headless Chrome). While the page is hidden, the thread idles.
 - RetroArch writes `/screenshot.png` under another name and renames it, because EmulatorJS reads the file
   from the page thread as soon as it exists.
 
