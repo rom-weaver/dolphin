@@ -44,7 +44,7 @@
 //      Then the canvas must still show a picture. A Null video core (CORE_OPTIONS, see above) skips it.
 //      BROWSER=chromium|firefox (default chromium). Firefox needs a display and software GL:
 //        LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a ... ; FIREFOX_EXECUTABLE=<path to firefox> (required)
-//      EJS_DEBUG=1 turns on EmulatorJS debug mode, so the core's own log lines (such as [dolphin-perf])
+//      EJS_DEBUG=1 turns on EmulatorJS debug mode, so the core's own log lines (RetroArch and libretro)
 //        reach console.log in the out dir.
 //      CHROMIUM_EXECUTABLE=<path> runs that Chrome or Chromium instead of Playwright's own download
 //        (for example Chrome for Testing, when Playwright's download host is unreachable).

@@ -222,8 +222,10 @@ static void Count(Core::System& system, std::chrono::steady_clock::time_point ru
   // and VPS counters only update from Dolphin's on-screen statistics, which the core does not draw.
   const double speed = system.GetPerfMetrics().GetSpeed();
   const double target = system.GetVideoInterface().GetTargetRefreshRate();
-  printf("[dolphin-perf] game speed %.0f%% (%.1f of %.1f fields/s), "
-         "%.1f retro_run/s at %.1f ms, GPU loop %.1f ms, out of time in %.0f%% of loops, %s\n",
+  // emscripten_log goes straight to the browser console. EmulatorJS forwards printf output only in
+  // its debug mode, so this line shows in a normal page too.
+  emscripten_log(EM_LOG_CONSOLE | EM_LOG_INFO, "[dolphin-perf] game speed %.0f%% (%.1f of %.1f fields/s), "
+         "%.1f retro_run/s at %.1f ms, GPU loop %.1f ms, out of time in %.0f%% of loops, %s",
          100.0 * speed, speed * target, target, s_runs / seconds,
          s_runs ? s_run_ms / s_runs : 0.0, s_gpu_loops ? s_gpu_ms / s_gpu_loops : 0.0,
          s_gpu_loops ? 100.0 * s_out_of_time / s_gpu_loops : 0.0,

@@ -76,8 +76,8 @@ the page thread only handles input, audio and EmulatorJS's own UI. A slow frame 
 
 The core prints a `[dolphin-perf]` line to the browser console every 5 s: game speed against full speed
 (emulated time against real time, and the video fields per second that makes), `retro_run` calls per second and their length, the
-GPU loop's share, how often it ran out of time, and which thread runs it. EmulatorJS forwards core output to
-the console only in debug mode (`?debug=1` on the test page, `EJS_DEBUG=1` for the boot test).
+GPU loop's share, how often it ran out of time, and which thread runs it. The line goes straight to the
+console, so it shows without EmulatorJS's debug mode.
 
 `perf-bench/` is a small GameCube program that loads the CPU (integer, memory and paired-single work) and the
 graphics pipe (3,000 triangles a frame) like a game. Build it with devkitPPC (`perf-bench/build.sh <out-dir>`,
@@ -215,8 +215,7 @@ turns the picture black or clips it. The first readback can be black for an unkn
 `GL_INVALID` or `INVALID_`.
 Accepted values are 0 (default) and 1.
 
-`EJS_DEBUG=1` turns on EmulatorJS debug mode, so the core's log lines (such as `[dolphin-perf]`) reach
-`console.log` in the out dir. `CHROMIUM_EXECUTABLE=<path>` runs that Chrome instead of Playwright's download.
+`EJS_DEBUG=1` turns on EmulatorJS debug mode, so the core's other log lines reach `console.log` in the out dir. `CHROMIUM_EXECUTABLE=<path>` runs that Chrome instead of Playwright's download.
 
 ### Firefox
 
