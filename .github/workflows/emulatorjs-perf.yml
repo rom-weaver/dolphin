@@ -129,7 +129,7 @@ jobs:
             grep -h '\[dolphin-perf\]' "$TEST_DIR/result/console.log" || echo 'no [dolphin-perf] lines'
             grep -hE 'timer|frames per second|fps' "$TEST_DIR/boot-test.log" | tail -5
             echo '```'
-          } >>"$GITHUB_STEP_SUMMARY"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
           grep -q '\[dolphin-perf\]' "$TEST_DIR/result/console.log"
 
       - uses: actions/upload-artifact@v4
