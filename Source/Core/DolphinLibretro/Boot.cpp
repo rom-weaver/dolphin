@@ -449,8 +449,13 @@ bool retro_load_game(const struct retro_game_info* game)
   Config::SetBase(Config::MAIN_AUDIO_LATENCY, 0);
   Config::SetBase(Config::MAIN_AUDIO_FILL_GAPS, false);
 
+#ifdef __EMSCRIPTEN__
+  constexpr double default_emulation_speed = 1.0;
+#else
+  constexpr double default_emulation_speed = 0.0;
+#endif
   Config::SetBase(Config::MAIN_EMULATION_SPEED,
-                     Libretro::GetOption<double>(core::EMULATION_SPEED, /*def=*/0.0));
+                     Libretro::GetOption<double>(core::EMULATION_SPEED, default_emulation_speed));
   {
     // Overclock (cpu clock rate) — option values in option_defs used strings like "100%" etc.
     double multiplier = Libretro::GetOption<double>(core::CPU_CLOCK_RATE, 1.0);

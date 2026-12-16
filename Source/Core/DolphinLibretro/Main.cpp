@@ -9,6 +9,7 @@
 #include <thread>
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
+#include <emscripten/threading.h>
 #endif
 
 #include <fstream>
@@ -57,6 +58,7 @@
 #include "VideoCommon/AsyncRequests.h"
 #include "VideoCommon/Fifo.h"
 #include "VideoCommon/OnScreenDisplay.h"
+#include "VideoCommon/PerformanceMetrics.h"
 #include "VideoCommon/Present.h"
 #include "VideoCommon/TextureConfig.h"
 #include "VideoCommon/VideoCommon.h"
@@ -178,6 +180,61 @@ static bool s_boot_failed = false;
 // The web boot starts the emu thread once, then checks on it in each retro_run instead of waiting.
 static bool s_emu_thread_started = false;
 static std::chrono::steady_clock::time_point s_boot_deadline;
+
+// Speed readout: every few seconds one "[dolphin-perf]" line goes to the browser console. It says
+// how fast the game runs against full speed, how much of each retro_run the GPU loop takes, and how
+// often that loop ran out of time, so a slow game shows whether the CPU or the GPU side holds it.
+namespace PerfReadout
+{
+constexpr auto INTERVAL = std::chrono::seconds(5);
+static std::chrono::steady_clock::time_point s_window_start;
+static u32 s_runs = 0, s_gpu_loops = 0, s_out_of_time = 0;
+static double s_run_ms = 0.0, s_gpu_ms = 0.0, s_gpu_busy_ms = 0.0;
+
+static void Reset(std::chrono::steady_clock::time_point now)
+{
+  s_window_start = now;
+  s_runs = s_gpu_loops = s_out_of_time = 0;
+  s_run_ms = s_gpu_ms = s_gpu_busy_ms = 0.0;
+}
+
+static void Count(Core::System& system, std::chrono::steady_clock::time_point run_start,
+                  std::chrono::steady_clock::time_point gpu_start,
+                  std::chrono::steady_clock::time_point gpu_end, bool gpu_ran)
+{
+  using ms = std::chrono::duration<double, std::milli>;
+  if (s_window_start.time_since_epoch().count() == 0)
+    Reset(run_start);
+  s_runs++;
+  s_run_ms += ms(gpu_end - run_start).count();
+  if (gpu_ran)
+  {
+    s_gpu_loops++;
+    s_gpu_ms += ms(gpu_end - gpu_start).count();
+    s_gpu_busy_ms += system.GetFifo().LastGpuLoopBusyMs();
+    if (system.GetFifo().LastGpuLoopRanOutOfTime())
+      s_out_of_time++;
+  }
+  const auto elapsed = gpu_end - s_window_start;
+  if (elapsed < INTERVAL)
+    return;
+  const double seconds = std::chrono::duration<double>(elapsed).count();
+  // GetSpeed() is emulated time over wall time, measured at every field's throttle point. The FPS
+  // and VPS counters only update from Dolphin's on-screen statistics, which the core does not draw.
+  const double speed = system.GetPerfMetrics().GetSpeed();
+  const double target = system.GetVideoInterface().GetTargetRefreshRate();
+  // emscripten_log goes straight to the browser console. EmulatorJS forwards printf output only in
+  // its debug mode, so this line shows in a normal page too.
+  emscripten_log(EM_LOG_CONSOLE | EM_LOG_INFO, "[dolphin-perf] game speed %.0f%% (%.1f of %.1f fields/s), "
+         "%.1f retro_run/s at %.1f ms, GPU loop %.1f ms (%.1f ms working), out of time in %.0f%% of loops, %s",
+         100.0 * speed, speed * target, target, s_runs / seconds,
+         s_runs ? s_run_ms / s_runs : 0.0, s_gpu_loops ? s_gpu_ms / s_gpu_loops : 0.0,
+         s_gpu_loops ? s_gpu_busy_ms / s_gpu_loops : 0.0,
+         s_gpu_loops ? 100.0 * s_out_of_time / s_gpu_loops : 0.0,
+         emscripten_is_main_browser_thread() ? "page thread" : "frontend thread");
+  Reset(gpu_end);
+}
+}  // namespace PerfReadout
 #endif
 
 void retro_deinit(void)
@@ -376,6 +433,9 @@ void retro_run(void)
 {
   if (s_boot_failed)
     return;
+#ifdef __EMSCRIPTEN__
+  const auto run_start = std::chrono::steady_clock::now();
+#endif
 
   // On return, the frontend gets the GL state of the last Swap for its redraws between calls.
   class FrontendGLState final
@@ -675,6 +735,9 @@ void retro_run(void)
   RETRO_PERFORMANCE_INIT(dolphin_main_func);
   RETRO_PERFORMANCE_START(dolphin_main_func);
 
+#ifdef __EMSCRIPTEN__
+  const auto gpu_start = std::chrono::steady_clock::now();
+#endif
   if (system.IsDualCoreMode())
   {
     Core::DoFrameStep(system);
@@ -684,6 +747,10 @@ void retro_run(void)
   {
     system.GetCPU().RunSingleFrame();
   }
+#ifdef __EMSCRIPTEN__
+  PerfReadout::Count(system, run_start, gpu_start, std::chrono::steady_clock::now(),
+                     system.IsDualCoreMode());
+#endif
 
   RETRO_PERFORMANCE_STOP(dolphin_main_func);
 

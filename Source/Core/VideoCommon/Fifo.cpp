@@ -7,6 +7,10 @@
 #include <chrono>
 #include <cstring>
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten/threading.h>
+#endif
+
 #include "Common/Assert.h"
 #include "Common/BlockingLoop.h"
 #include "Common/ChunkFile.h"
@@ -14,6 +18,7 @@
 #include "Common/FPURoundMode.h"
 #include "Common/MemoryUtil.h"
 #include "Common/MsgHandler.h"
+#include "Common/ScopeGuard.h"
 
 #include "Core/Config/MainSettings.h"
 #include "Core/ConfigManager.h"
@@ -314,6 +319,10 @@ void FifoManager::ResetVideoBuffer()
 // this long. The CPU thread keeps running its field, and the next retro_run carries on with the
 // FIFO where this one stopped.
 constexpr auto WEB_GPU_LOOP_BUDGET = std::chrono::milliseconds(10);
+// When the frontend runs on its own thread and draws to an OffscreenCanvas, nothing else waits on
+// that thread, so the loop runs until the CPU thread ends the field, as it does natively. The
+// limit only keeps a stuck CPU thread from holding the frontend forever.
+constexpr auto WEB_WORKER_GPU_LOOP_BUDGET = std::chrono::milliseconds(250);
 // While the FIFO is empty, sleep in short steps, so the budget is checked. A main-thread wait
 // spins in the browser anyway, so short steps cost nothing extra.
 constexpr int64_t GPU_LOOP_SLEEP_MS = 1;
@@ -331,18 +340,30 @@ void FifoManager::RunGpuLoop()
   m_gpu_loop_ran.store(true);
 #endif
 #ifdef __EMSCRIPTEN__
-  const auto deadline = std::chrono::steady_clock::now() + WEB_GPU_LOOP_BUDGET;
+  const auto deadline =
+      std::chrono::steady_clock::now() +
+      (emscripten_is_main_browser_thread() ? WEB_GPU_LOOP_BUDGET : WEB_WORKER_GPU_LOOP_BUDGET);
   const auto out_of_time = [deadline] { return std::chrono::steady_clock::now() >= deadline; };
+  m_last_gpu_loop_out_of_time = false;
+  std::chrono::steady_clock::duration busy{};
 #endif
   m_gpu_mainloop.Run(
       [&, this] {
+#ifdef __EMSCRIPTEN__
+        const auto busy_start = std::chrono::steady_clock::now();
+        Common::ScopeGuard count_busy{
+            [&] { busy += std::chrono::steady_clock::now() - busy_start; }};
+#endif
 #ifdef __LIBRETRO__
         if (m_stop_gpu_loop_requested.load())
           m_gpu_mainloop.Stop(Common::BlockingLoop::StopMode::NonBlock);
 #endif
 #ifdef __EMSCRIPTEN__
         if (out_of_time())
+        {
+          m_last_gpu_loop_out_of_time = true;
           m_gpu_mainloop.Stop(Common::BlockingLoop::StopMode::NonBlock);
+        }
         bool budget_spent = false;
         u32 chunks = 0;
 #endif
@@ -385,6 +406,7 @@ void FifoManager::RunGpuLoop()
             if (++chunks % GPU_LOOP_CLOCK_STRIDE == 0 && out_of_time())
             {
               budget_spent = true;
+              m_last_gpu_loop_out_of_time = true;
               m_gpu_mainloop.Stop(Common::BlockingLoop::StopMode::NonBlock);
               break;
             }
@@ -459,6 +481,9 @@ void FifoManager::RunGpuLoop()
         }
       },
       GPU_LOOP_SLEEP_MS);
+#ifdef __EMSCRIPTEN__
+  m_last_gpu_loop_busy_ms = std::chrono::duration<double, std::milli>(busy).count();
+#endif
 #ifdef __LIBRETRO__
   m_stop_gpu_loop_requested.store(false);
 #endif

@@ -1,0 +1,157 @@
+# Measures the Dolphin EmulatorJS core's speed in headless Chrome.
+# It builds Tools/emulatorjs/perf-bench (a small program that loads the CPU and the graphics pipe
+# like a game), fetches gxtest.dol (a GX homebrew pinned by commit and SHA-256), and builds the core twice: the current layout (PROXY_TO_PTHREAD=1, RetroArch and WebGL off
+# the page thread) and the old one (PROXY_TO_PTHREAD=0). Each core runs each disc for RUN_SECONDS
+# through boot-test.mjs, and the job log and summary list the core's "[dolphin-perf]" lines.
+# perf-bench needs the devkitpro/devkitppc image from Docker Hub; when that pull fails, gxtest still runs.
+# GitHub's runners have no GPU, so Chrome renders with SwiftShader on the CPU: compare the two
+# layouts with each other, not with a real browser.
+name: EmulatorJS core speed
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'Tools/emulatorjs/**'
+      - 'Source/Core/DolphinLibretro/**'
+      - 'Source/Core/VideoCommon/Fifo.*'
+      - 'Source/Core/Core/PowerPC/WasmJit/**'
+      - '.github/workflows/emulatorjs-perf.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: emulatorjs-perf-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  EMSDK_VERSION: '3.1.74'
+  EJS_VERSION: '4.2.3'
+  PLAYWRIGHT_VERSION: '1.49.1'
+  RUN_SECONDS: '60'
+
+jobs:
+  bench:
+    runs-on: ubuntu-24.04
+    container: devkitpro/devkitppc:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build perf-bench.dol
+        run: Tools/emulatorjs/perf-bench/build.sh "$GITHUB_WORKSPACE/bench-out"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: perf-bench
+          path: bench-out/perf-bench.dol
+          if-no-files-found: error
+
+  measure:
+    needs: bench
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        proxy: ['1', '0']
+    env:
+      PROXY_TO_PTHREAD: ${{ matrix.proxy }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch submodules
+        run: |
+          mapfile -t subs < <(git config -f .gitmodules --get-regexp '^submodule\..*\.path$' \
+            | awk '{print $2}' | grep -vxE 'Externals/(Qt|FFmpeg-bin)')
+          git submodule update --init --depth 1 --jobs 8 -- "${subs[@]}"
+
+      - name: Set paths
+        run: |
+          {
+            echo "DEPS_DIR=$RUNNER_TEMP/ejs-deps"
+            echo "OUT_DIR=$RUNNER_TEMP/ejs-out"
+            echo "EMSDK=$RUNNER_TEMP/ejs-deps/emsdk"
+            echo "TEST_DIR=$RUNNER_TEMP/test"
+          } >>"$GITHUB_ENV"
+
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build p7zip-full zip
+
+      - name: Cache emsdk
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ejs-deps/emsdk
+          key: emsdk-${{ runner.os }}-${{ env.EMSDK_VERSION }}
+
+      - name: Install emsdk
+        run: |
+          [ -d "$EMSDK/.git" ] || git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$EMSDK"
+          "$EMSDK/emsdk" install "$EMSDK_VERSION"
+          "$EMSDK/emsdk" activate "$EMSDK_VERSION"
+          # env.sh runs commands through `mise exec emsdk@<version> -- ...`; this stand-in uses the emsdk above.
+          mkdir -p "$RUNNER_TEMP/bin"
+          cat >"$RUNNER_TEMP/bin/mise" <<'SH'
+          #!/bin/bash
+          [ "$1" = exec ] || { echo "mise stand-in: only exec is supported" >&2; exit 2; }
+          shift; while [ $# -gt 0 ] && [ "$1" != "--" ]; do shift; done; shift
+          source "$EMSDK/emsdk_env.sh" >/dev/null 2>&1
+          exec "$@"
+          SH
+          chmod +x "$RUNNER_TEMP/bin/mise"
+          echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
+
+      - name: Build the core
+        run: |
+          source "$EMSDK/emsdk_env.sh"
+          JOBS=$(nproc) Tools/emulatorjs/build-dolphin.sh
+
+      - uses: actions/download-artifact@v4
+        if: needs.bench.result == 'success'
+        with:
+          name: perf-bench
+          path: ${{ runner.temp }}/test
+
+      - name: Fetch gxtest.dol
+        run: |
+          mkdir -p "$TEST_DIR"
+          curl -fsSL --retry 3 -o "$TEST_DIR/gxtest.dol" \
+            https://raw.githubusercontent.com/alishobeiri/gamecube-webgpu/833644c0581bdfa31dde738074c3b977d511468f/testrom/gxtest.dol
+          echo "034496e23ea717d523452823f9ef24b63f78acccdb5e61bfbd81399481f8b673  $TEST_DIR/gxtest.dol" | sha256sum -c -
+
+      - name: Install EmulatorJS and Playwright
+        run: |
+          mkdir -p "$TEST_DIR/ejs" "$TEST_DIR/pw"
+          (cd "$TEST_DIR/ejs" && npm pack "@emulatorjs/emulatorjs@$EJS_VERSION" >/dev/null && tar xzf ./*.tgz)
+          (cd "$TEST_DIR/pw" && npm init -y >/dev/null && npm install "playwright@$PLAYWRIGHT_VERSION" \
+            && npx playwright install --with-deps chromium)
+
+      - name: Run the discs
+        run: |
+          set +e
+          failed=0
+          for disc in perf-bench gxtest; do
+            [ -f "$TEST_DIR/$disc.dol" ] || { echo "### $disc: not built" | tee -a "$GITHUB_STEP_SUMMARY"; continue; }
+            OUT_DIR="$OUT_DIR" EJS_DATA_DIR="$TEST_DIR/ejs/package/data" PLAYWRIGHT_DIR="$TEST_DIR/pw" \
+              SYSTEM_ZIP="$OUT_DIR/dolphin-sys.zip" EJS_DEBUG=1 BOOT_TIMEOUT_MS=300000 \
+              node Tools/emulatorjs/boot-test.mjs dolphin "$TEST_DIR/$disc.dol" "$TEST_DIR/result-$disc" \
+              2>&1 | tee "$TEST_DIR/boot-test-$disc.log"
+            status=${PIPESTATUS[0]}
+            {
+              echo "### $disc, PROXY_TO_PTHREAD=$PROXY_TO_PTHREAD (boot-test exit $status)"
+              echo '```'
+              grep -h '\[dolphin-perf\]' "$TEST_DIR/result-$disc/console.log" || echo 'no [dolphin-perf] lines'
+              grep -hE '^soak' "$TEST_DIR/boot-test-$disc.log"
+              echo '```'
+            } | tee -a "$GITHUB_STEP_SUMMARY"
+            grep -q '\[dolphin-perf\]' "$TEST_DIR/result-$disc/console.log" || failed=1
+          done
+          exit $failed
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: perf-result-proxy-${{ matrix.proxy }}
+          path: |
+            ${{ runner.temp }}/test/result-*/
+            ${{ runner.temp }}/test/boot-test-*.log
+          if-no-files-found: warn

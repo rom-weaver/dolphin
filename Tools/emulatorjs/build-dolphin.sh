@@ -16,8 +16,13 @@ archive=$build_dir/dolphin_libretro_emscripten.a
 # WasmJit adds translated blocks to the function table at run time, so the link needs
 # ALLOW_TABLE_GROWTH. memfs-own-disc.js keeps the disc array in MEMFS instead of copying it;
 # idbfs-keep-saves.js keeps saves in IndexedDB when EmulatorJS unmounts them.
+# PROXY_TO_PTHREAD=1 moves RetroArch, the GPU loop and WebGL off the page thread;
+# proxy-exports.js sends EmulatorJS's calls there. PROXY_TO_PTHREAD=0 builds the old layout.
+PROXY_TO_PTHREAD=${PROXY_TO_PTHREAD:-1}
+extra_flags="-sALLOW_TABLE_GROWTH=1 --pre-js $TOOLS_DIR/memfs-own-disc.js --pre-js $TOOLS_DIR/idbfs-keep-saves.js"
+[ "$PROXY_TO_PTHREAD" = 0 ] || extra_flags="$extra_flags --pre-js $TOOLS_DIR/proxy-exports.js"
 CORE_EXTENSIONS=elf,dol,gcm,iso,tgc,ciso,gcz,rvz,wia \
-  EXTRA_EMCC_FLAGS="-sALLOW_TABLE_GROWTH=1 --pre-js $TOOLS_DIR/memfs-own-disc.js --pre-js $TOOLS_DIR/idbfs-keep-saves.js" \
+  EXTRA_EMCC_FLAGS="$extra_flags" PROXY_TO_PTHREAD="$PROXY_TO_PTHREAD" \
   INITIAL_HEAP=${INITIAL_HEAP:-1073741824} \
   "$TOOLS_DIR/build-core.sh" "$archive" dolphin
 

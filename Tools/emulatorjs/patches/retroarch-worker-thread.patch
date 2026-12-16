@@ -1,0 +1,431 @@
+diff --git a/audio/drivers/rwebaudio.c b/audio/drivers/rwebaudio.c
+index 189da9f..da4887c 100644
+--- a/audio/drivers/rwebaudio.c
++++ b/audio/drivers/rwebaudio.c
+@@ -138,7 +138,7 @@ static ssize_t rwebaudio_write(void *data, const void *s, size_t len)
+ #else
+    while (RWebAudioWriteAvailFrames() == 0)
+    {
+-#ifdef EMSCRIPTEN_FULL_ASYNCIFY
++#if defined(EMSCRIPTEN_FULL_ASYNCIFY) || defined(PROXY_TO_PTHREAD)
+       retro_sleep(1);
+ #endif
+       RWebAudioResumeCtx();
+diff --git a/emscripten/library_rwebaudio.js b/emscripten/library_rwebaudio.js
+index bf3af3c..32d4f71 100644
+--- a/emscripten/library_rwebaudio.js
++++ b/emscripten/library_rwebaudio.js
+@@ -119,5 +119,10 @@ var LibraryRWebAudio = {
+    }
+ };
+ 
++/* With PROXY_TO_PTHREAD the frontend runs in a worker, and the AudioContext lives on the page thread. */
++for (var name of Object.keys(LibraryRWebAudio)) {
++   if (name[0] != '$' && !name.includes('__')) LibraryRWebAudio[name + '__proxy'] = 'sync';
++}
++
+ autoAddDeps(LibraryRWebAudio, '$RWA');
+ addToLibrary(LibraryRWebAudio);
+diff --git a/frontend/drivers/platform_emulatorjs.c b/frontend/drivers/platform_emulatorjs.c
+index c7bf18b..62e7cf4 100644
+--- a/frontend/drivers/platform_emulatorjs.c
++++ b/frontend/drivers/platform_emulatorjs.c
+@@ -91,6 +91,8 @@ typedef struct
+    pthread_t program_thread_id;
+    emscripten_lock_t raf_lock;
+    emscripten_condvar_t raf_cond;
++   /* animation frames seen by the browser thread, and the last one the program thread used */
++   uint32_t raf_count;
+ #endif
+    uint64_t memory_used;
+    uint64_t memory_limit;
+@@ -161,10 +163,25 @@ void set_vsync(int enabled)
+ 
+ /* javascript callbacks */
+ 
++#ifdef PROXY_TO_PTHREAD
++/* the OffscreenCanvas belongs to the program thread, so its size is set there */
++static void platform_emscripten_set_offscreen_canvas_size(void *data)
++{
++   uintptr_t size = (uintptr_t)data;
++   emscripten_set_canvas_element_size("#canvas", (int)(size >> 16), (int)(size & 0xFFFF));
++}
++#endif
++
+ void platform_emscripten_update_canvas_dimensions_cb(int width, int height, double *dpr)
+ {
+    printf("[INFO] Setting real canvas size: %d x %d\n", width, height);
++#ifdef PROXY_TO_PTHREAD
++   if (emscripten_platform_data && emscripten_platform_data->program_thread_id)
++      platform_emscripten_run_on_program_thread_async(platform_emscripten_set_offscreen_canvas_size,
++            (void*)(((uintptr_t)(width & 0xFFFF) << 16) | (uintptr_t)(height & 0xFFFF)));
++#else
+    emscripten_set_canvas_element_size("!canvas", width, height);
++#endif
+    if (!emscripten_platform_data)
+       return;
+    PLATFORM_SETVAL(u32, &emscripten_platform_data->canvas_width,        width);
+@@ -343,10 +360,17 @@ static void set_raf_interval(void *data)
+    emscripten_set_main_loop_timing(EM_TIMING_RAF, (int)data);
+ }
+ 
++static em_proxying_queue *ejs_export_queue;
++
+ void platform_emscripten_wait_for_frame(void)
+ {
+-   if (emscripten_platform_data->raf_interval)
+-      emscripten_condvar_waitinf(&emscripten_platform_data->raf_cond, &emscripten_platform_data->raf_lock);
++   /* Frames run back to back. The Dolphin core paces itself (its emulation speed defaults to 100%
++    * in the browser): retro_run waits until the emulated CPU ends a video field, and the CPU thread
++    * is paused between retro_run calls, so any wait here is time the game loses. Waiting for the
++    * page's requestAnimationFrame cost about a quarter of the speed in headless Chrome. */
++   /* Page calls into EmulatorJS's exports run here, between frames. */
++   if (ejs_export_queue)
++      emscripten_proxy_execute_queue(ejs_export_queue);
+ }
+ 
+ #else
+@@ -744,29 +768,149 @@ static int thread_main(int argc, char *argv[])
+ 
+ static int _main_argc;
+ static char** _main_argv;
++static pthread_mutex_t main_args_mutex = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t main_args_cond = PTHREAD_COND_INITIALIZER;
++static bool main_args_ready;
++void gfx_ctx_emscripten_webgl_precreate(void);
+ 
+ static void *main_pthread(void* arg)
+ {
+    emscripten_set_thread_name(pthread_self(), "Application main thread");
+    emscripten_platform_data->program_thread_id = pthread_self();
++   /* Make the WebGL context now, while the page thread is free (see emscriptenwebgl_ctx.c). */
++   /* proxy-exports.js starts this thread before EmulatorJS's callMain for that reason. */
++   gfx_ctx_emscripten_webgl_precreate();
++   pthread_mutex_lock(&main_args_mutex);
++   while (!main_args_ready)
++      pthread_cond_wait(&main_args_cond, &main_args_mutex);
++   pthread_mutex_unlock(&main_args_mutex);
+    thread_main(_main_argc, _main_argv);
+    return NULL;
+ }
+ 
+ static void raf_signaler(void)
+ {
++   emscripten_atomic_add_u32(&emscripten_platform_data->raf_count, 1);
+    emscripten_condvar_signal(&emscripten_platform_data->raf_cond, 1);
+ }
++
++/* EmulatorJS calls these exports from the page thread. RetroArch runs on the program thread, so */
++/* they run there, between frames, through a queue that only frame ends and idle time execute. */
++/* proxy-exports.js points EmulatorJS at these wrappers. */
++char *save_state_info(void);
++int load_state(char *path, int rv);
++char *get_core_options(void);
++void ejs_set_variable(char key[], char value[]);
++void shader_enable(int enabled);
++int get_disk_count(void);
++int get_current_disk(void);
++void set_current_disk(int index);
++char *save_file_path(void);
++bool supports_states(void);
++void refresh_save_files(void);
++void set_video_rotation(int rotation);
++float get_video_dimensions(const char *key);
++void toggleMainLoop(int running);
++void system_restart(void);
++
++enum ejs_export
++{
++   EJS_SYSTEM_RESTART, EJS_SAVE_STATE_INFO, EJS_LOAD_STATE, EJS_GET_CORE_OPTIONS,
++   EJS_SET_VARIABLE, EJS_SET_CHEAT, EJS_RESET_CHEAT, EJS_SHADER_ENABLE, EJS_GET_DISK_COUNT,
++   EJS_GET_CURRENT_DISK, EJS_SET_CURRENT_DISK, EJS_SAVE_FILE_PATH, EJS_CMD_SAVEFILES,
++   EJS_SUPPORTS_STATES, EJS_REFRESH_SAVE_FILES, EJS_SET_VSYNC, EJS_SET_VIDEO_ROTATION,
++   EJS_GET_VIDEO_DIMENSIONS, EJS_TOGGLE_MAIN_LOOP
++};
++
++typedef struct
++{
++   enum ejs_export fn;
++   intptr_t a, b;
++   char *s, *s2;
++   intptr_t ret;
++   float ret_f;
++} ejs_export_call_t;
++
++static void ejs_export_run(void *data)
++{
++   ejs_export_call_t *c = (ejs_export_call_t*)data;
++   switch (c->fn)
++   {
++      case EJS_SYSTEM_RESTART:       system_restart(); break;
++      case EJS_SAVE_STATE_INFO:      c->ret = (intptr_t)save_state_info(); break;
++      case EJS_LOAD_STATE:           c->ret = load_state(c->s, (int)c->a); break;
++      case EJS_GET_CORE_OPTIONS:     c->ret = (intptr_t)get_core_options(); break;
++      case EJS_SET_VARIABLE:         ejs_set_variable(c->s, c->s2); break;
++      case EJS_SET_CHEAT:            set_cheat((unsigned)c->a, c->b != 0, c->s); break;
++      case EJS_RESET_CHEAT:          reset_cheat(); break;
++      case EJS_SHADER_ENABLE:        shader_enable((int)c->a); break;
++      case EJS_GET_DISK_COUNT:       c->ret = get_disk_count(); break;
++      case EJS_GET_CURRENT_DISK:     c->ret = get_current_disk(); break;
++      case EJS_SET_CURRENT_DISK:     set_current_disk((int)c->a); break;
++      case EJS_SAVE_FILE_PATH:       c->ret = (intptr_t)save_file_path(); break;
++      case EJS_CMD_SAVEFILES:        cmd_savefiles(); break;
++      case EJS_SUPPORTS_STATES:      c->ret = supports_states(); break;
++      case EJS_REFRESH_SAVE_FILES:   refresh_save_files(); break;
++      case EJS_SET_VSYNC:            set_vsync((int)c->a); break;
++      case EJS_SET_VIDEO_ROTATION:   set_video_rotation((int)c->a); break;
++      case EJS_GET_VIDEO_DIMENSIONS: c->ret_f = get_video_dimensions(c->s); break;
++      case EJS_TOGGLE_MAIN_LOOP:     toggleMainLoop((int)c->a); break;
++   }
++}
++
++static ejs_export_call_t *ejs_export_call(ejs_export_call_t *c)
++{
++   pthread_t target = emscripten_platform_data ? emscripten_platform_data->program_thread_id : 0;
++   if (!target || pthread_equal(target, pthread_self()) || !ejs_export_queue)
++      ejs_export_run(c);
++   else if (!emscripten_proxy_sync(ejs_export_queue, target, ejs_export_run, c))
++      printf("[ERROR] EmulatorJS export %d did not reach the program thread\n", (int)c->fn);
++   return c;
++}
++
++#define EJS_CALL(...) ejs_export_call(&(ejs_export_call_t){ __VA_ARGS__ })
++
++EMSCRIPTEN_KEEPALIVE void ejs_proxy_system_restart(void) { EJS_CALL(.fn = EJS_SYSTEM_RESTART); }
++EMSCRIPTEN_KEEPALIVE char *ejs_proxy_save_state_info(void) { return (char*)EJS_CALL(.fn = EJS_SAVE_STATE_INFO)->ret; }
++EMSCRIPTEN_KEEPALIVE int ejs_proxy_load_state(char *path, int rv) { return (int)EJS_CALL(.fn = EJS_LOAD_STATE, .s = path, .a = rv)->ret; }
++EMSCRIPTEN_KEEPALIVE char *ejs_proxy_get_core_options(void) { return (char*)EJS_CALL(.fn = EJS_GET_CORE_OPTIONS)->ret; }
++EMSCRIPTEN_KEEPALIVE void ejs_proxy_ejs_set_variable(char *key, char *value) { EJS_CALL(.fn = EJS_SET_VARIABLE, .s = key, .s2 = value); }
++EMSCRIPTEN_KEEPALIVE void ejs_proxy_set_cheat(unsigned index, bool enabled, char *code) { EJS_CALL(.fn = EJS_SET_CHEAT, .a = index, .b = enabled, .s = code); }
++EMSCRIPTEN_KEEPALIVE void ejs_proxy_reset_cheat(void) { EJS_CALL(.fn = EJS_RESET_CHEAT); }
++EMSCRIPTEN_KEEPALIVE void ejs_proxy_shader_enable(int enabled) { EJS_CALL(.fn = EJS_SHADER_ENABLE, .a = enabled); }
++EMSCRIPTEN_KEEPALIVE int ejs_proxy_get_disk_count(void) { return (int)EJS_CALL(.fn = EJS_GET_DISK_COUNT)->ret; }
++EMSCRIPTEN_KEEPALIVE int ejs_proxy_get_current_disk(void) { return (int)EJS_CALL(.fn = EJS_GET_CURRENT_DISK)->ret; }
++EMSCRIPTEN_KEEPALIVE void ejs_proxy_set_current_disk(int index) { EJS_CALL(.fn = EJS_SET_CURRENT_DISK, .a = index); }
++EMSCRIPTEN_KEEPALIVE char *ejs_proxy_save_file_path(void) { return (char*)EJS_CALL(.fn = EJS_SAVE_FILE_PATH)->ret; }
++EMSCRIPTEN_KEEPALIVE void ejs_proxy_cmd_savefiles(void) { EJS_CALL(.fn = EJS_CMD_SAVEFILES); }
++EMSCRIPTEN_KEEPALIVE bool ejs_proxy_supports_states(void) { return EJS_CALL(.fn = EJS_SUPPORTS_STATES)->ret != 0; }
++EMSCRIPTEN_KEEPALIVE void ejs_proxy_refresh_save_files(void) { EJS_CALL(.fn = EJS_REFRESH_SAVE_FILES); }
++EMSCRIPTEN_KEEPALIVE void ejs_proxy_set_vsync(int enabled) { EJS_CALL(.fn = EJS_SET_VSYNC, .a = enabled); }
++EMSCRIPTEN_KEEPALIVE void ejs_proxy_set_video_rotation(int rotation) { EJS_CALL(.fn = EJS_SET_VIDEO_ROTATION, .a = rotation); }
++EMSCRIPTEN_KEEPALIVE float ejs_proxy_get_video_dimensions(char *key) { return EJS_CALL(.fn = EJS_GET_VIDEO_DIMENSIONS, .s = key)->ret_f; }
++EMSCRIPTEN_KEEPALIVE void ejs_proxy_toggleMainLoop(int running) { EJS_CALL(.fn = EJS_TOGGLE_MAIN_LOOP, .a = running); }
+ #endif
+ 
+-int main(int argc, char *argv[])
++/* Page and platform setup, and with PROXY_TO_PTHREAD the program thread. Runs once, */
++/* from ejs_start_program_thread or from main, whichever comes first. */
++static int platform_emscripten_startup(void)
+ {
+-   printf("Built for EmulatorJS\nDownload a copy from https://github.com/EmulatorJS/EmulatorJS\nView the licence here: https://github.com/EmulatorJS/EmulatorJS/blob/main/LICENSE\n");
+-   
++   static bool done;
++   static int startup_ret;
++   if (done)
++      return startup_ret;
++   done = true;
++
+    EM_ASM({
+       specialHTMLTargets["!canvas"] = Module.canvas;
+       specialHTMLTargets["!parent"] = Module.parent;
+    });
++#ifdef PROXY_TO_PTHREAD
++   /* the program thread finds its OffscreenCanvas as "#canvas" by this id */
++   EM_ASM({
++      if (!Module.canvas.id) Module.canvas.id = "canvas";
++   });
++#endif
+    
+    int ret = 0;
+    uint32_t system_info;
+@@ -839,17 +983,52 @@ int main(int argc, char *argv[])
+    /* instead, we run the RetroArch main loop with setImmediate and just wait on a signal if we need RAF */
+    emscripten_lock_init(&emscripten_platform_data->raf_lock);
+    emscripten_condvar_init(&emscripten_platform_data->raf_cond);
++   ejs_export_queue = em_proxying_queue_create();
+    emscripten_set_main_loop(raf_signaler, 0, 0);
+    emscripten_set_main_loop_timing(EM_TIMING_RAF, 1);
+ 
+-   _main_argc = argc;
+-   _main_argv = argv;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_attr_setstacksize(&attr, EMSCRIPTEN_STACK_SIZE);
+    emscripten_pthread_attr_settransferredcanvases(&attr, (const char*)-1);
+    ret = pthread_create(&thread, &attr, main_pthread, NULL);
+    pthread_attr_destroy(&attr);
++   /* exports called right after callMain wait for the new thread instead of running here */
++   if (ret == 0)
++      emscripten_platform_data->program_thread_id = thread;
++#endif
++   startup_ret = ret;
++   return ret;
++}
++
++#ifdef PROXY_TO_PTHREAD
++EMSCRIPTEN_KEEPALIVE void ejs_start_program_thread(void)
++{
++   platform_emscripten_startup();
++}
++#endif
++
++int main(int argc, char *argv[])
++{
++   int ret;
++   printf("Built for EmulatorJS\nDownload a copy from https://github.com/EmulatorJS/EmulatorJS\nView the licence here: https://github.com/EmulatorJS/EmulatorJS/blob/main/LICENSE\n");
++
++   ret = platform_emscripten_startup();
++#ifdef PROXY_TO_PTHREAD
++   if (ret == 0)
++   {
++      /* callMain's argv lives on this thread's stack, so the program thread gets copies */
++      int i;
++      char **args = (char**)calloc(argc + 1, sizeof(char*));
++      for (i = 0; i < argc; i++)
++         args[i] = strdup(argv[i]);
++      pthread_mutex_lock(&main_args_mutex);
++      _main_argc = argc;
++      _main_argv = args;
++      main_args_ready = true;
++      pthread_cond_signal(&main_args_cond);
++      pthread_mutex_unlock(&main_args_mutex);
++   }
+ #else
+    ret = thread_main(argc, argv);
+ #endif
+diff --git a/gfx/drivers_context/emscriptenwebgl_ctx.c b/gfx/drivers_context/emscriptenwebgl_ctx.c
+index d19b3a1..bcc030d 100644
+--- a/gfx/drivers_context/emscriptenwebgl_ctx.c
++++ b/gfx/drivers_context/emscriptenwebgl_ctx.c
+@@ -95,17 +95,16 @@ static void gfx_ctx_emscripten_webgl_destroy(void *data)
+    if (!emscripten)
+       return;
+ 
++#ifndef PROXY_TO_PTHREAD
++   /* with PROXY_TO_PTHREAD the context is kept for the next init, see gfx_ctx_emscripten_webgl_create */
+    emscripten_webgl_destroy_context(emscripten->ctx);
++#endif
+ 
+    free(data);
+ }
+ 
+-static void *gfx_ctx_emscripten_webgl_init(void *video_driver)
++static EMSCRIPTEN_WEBGL_CONTEXT_HANDLE gfx_ctx_emscripten_webgl_create(void)
+ {
+-   int width, height;
+-   emscripten_ctx_data_t *emscripten = (emscripten_ctx_data_t*)
+-      calloc(1, sizeof(*emscripten));
+-
+    EmscriptenWebGLContextAttributes attrs = {0};
+    emscripten_webgl_init_context_attributes(&attrs);
+    attrs.alpha = true;
+@@ -124,10 +123,40 @@ static void *gfx_ctx_emscripten_webgl_init(void *video_driver)
+    attrs.renderViaOffscreenBackBuffer = false;
+    attrs.proxyContextToMainThread = EMSCRIPTEN_WEBGL_CONTEXT_PROXY_DISALLOW;
+ 
++#ifdef PROXY_TO_PTHREAD
++   /* The canvas was transferred to this thread as an OffscreenCanvas, found by id. */
++   /* Chrome creates a worker's WebGL context with a round trip to the page thread, so the page */
++   /* thread must not be blocked waiting for this thread then. The program thread creates the */
++   /* context before RetroArch starts (platform_emulatorjs.c) and every init reuses it. */
++   {
++      static EMSCRIPTEN_WEBGL_CONTEXT_HANDLE kept;
++      if (!kept)
++         kept = emscripten_webgl_create_context("#canvas", &attrs);
++      return kept;
++   }
++#else
++   return emscripten_webgl_create_context("!canvas", &attrs);
++#endif
++}
++
++#ifdef PROXY_TO_PTHREAD
++void gfx_ctx_emscripten_webgl_precreate(void)
++{
++   if (!gfx_ctx_emscripten_webgl_create())
++      RARCH_ERR("[EMSCRIPTEN/WebGL]: Failed to initialize webgl\n");
++}
++#endif
++
++static void *gfx_ctx_emscripten_webgl_init(void *video_driver)
++{
++   int width, height;
++   emscripten_ctx_data_t *emscripten = (emscripten_ctx_data_t*)
++      calloc(1, sizeof(*emscripten));
++
+    if (!emscripten)
+       return NULL;
+ 
+-   emscripten->ctx = emscripten_webgl_create_context("!canvas", &attrs);
++   emscripten->ctx = gfx_ctx_emscripten_webgl_create();
+    if (!emscripten->ctx)
+    {
+       RARCH_ERR("[EMSCRIPTEN/WebGL]: Failed to initialize webgl\n");
+diff --git a/retroarch.c b/retroarch.c
+index 505f4ec..9071ba8 100644
+--- a/retroarch.c
++++ b/retroarch.c
+@@ -6029,13 +6029,24 @@ void emscripten_mainloop(void)
+ {
+ #ifdef EMULATORJS
+    if (EJS_PENDING_SCREENSHOT) {
++#ifdef PROXY_TO_PTHREAD
++      /* EmulatorJS polls for /screenshot.png from the page thread and reads it as soon as it
++       * exists. Here the file is written from another thread, so write it under another name and
++       * rename it once it is complete. */
++      const char *path = "/screenshot.tmp.png";
++#else
+       const char *path = "/screenshot.png";
++#endif
+       video_driver_state_t *video_st = video_state_get_ptr();
+       if (!take_screenshot(NULL,
+              path, true,
+              video_st->frame_cache_data && (video_st->frame_cache_data == RETRO_HW_FRAME_BUFFER_VALID), true, false)) {
+          printf("Error taking screenshot");
+       }
++#ifdef PROXY_TO_PTHREAD
++      else if (rename(path, "/screenshot.png") != 0)
++         printf("Error moving screenshot into place");
++#endif
+       EJS_PENDING_SCREENSHOT = false;
+    }
+    if (EJS_PAUSED && !EJS_MAINLOOP_PAUSED) {
+@@ -6062,7 +6073,14 @@ void emscripten_mainloop(void)
+     * we want to avoid this.
+     * 2. The GL context is lost and hasn't been recovered yet. */
+    if (platform_emscripten_should_drop_iter())
++   {
++#ifdef PROXY_TO_PTHREAD
++      /* Frames run back to back on this thread, so idle instead of spinning while hidden. */
++      platform_emscripten_wait_for_frame();
++      retro_sleep(16);
++#endif
+       return;
++   }
+ 
+ #ifdef HAVE_RWEBAUDIO
+    rwebaudio_recalibrate_time();
+@@ -6113,8 +6131,7 @@ void emscripten_mainloop(void)
+    task_queue_check();
+ 
+ #ifdef PROXY_TO_PTHREAD
+-   /* sync with requestAnimationFrame on browser thread if vsync is on */
+-   /* performance seems better with this wait at the end of the iter */
++   /* runs the page's export calls; see platform_emscripten_wait_for_frame */
+    platform_emscripten_wait_for_frame();
+ #endif
+ 
+diff --git a/runloop.c b/runloop.c
+index 620e7b0..0e19103 100644
+--- a/runloop.c
++++ b/runloop.c
+@@ -8119,7 +8119,8 @@ void runloop_path_set_redirect(settings_t *settings,
+       if (savefile_is_dir)
+       {
+ #ifdef __EMSCRIPTEN__
+-       char *ext = (char*)EM_ASM_PTR({
++       /* Module.getSavExt only exists on the page thread */
++       char *ext = (char*)MAIN_THREAD_EM_ASM_PTR({
+            try {
+               return stringToNewUTF8(Module.getSavExt());
+           } catch(e) {
