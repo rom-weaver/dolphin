@@ -1,8 +1,9 @@
 # Measures the Dolphin EmulatorJS core's speed in headless Chrome.
 # It builds Tools/emulatorjs/perf-bench (a small program that loads the CPU and the graphics pipe
-# like a game) and the core twice: the current layout (PROXY_TO_PTHREAD=1, RetroArch and WebGL off
-# the page thread) and the old one (PROXY_TO_PTHREAD=0). Each core runs perf-bench for RUN_SECONDS
-# through boot-test.mjs, and the job summary lists the core's "[dolphin-perf]" lines.
+# like a game), fetches gxtest.dol (a GX homebrew pinned by commit and SHA-256), and builds the core twice: the current layout (PROXY_TO_PTHREAD=1, RetroArch and WebGL off
+# the page thread) and the old one (PROXY_TO_PTHREAD=0). Each core runs each disc for RUN_SECONDS
+# through boot-test.mjs, and the job log and summary list the core's "[dolphin-perf]" lines.
+# perf-bench needs the devkitpro/devkitppc image from Docker Hub; when that pull fails, gxtest still runs.
 # GitHub's runners have no GPU, so Chrome renders with SwiftShader on the CPU: compare the two
 # layouts with each other, not with a real browser.
 name: EmulatorJS core speed
@@ -46,6 +47,7 @@ jobs:
 
   measure:
     needs: bench
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
@@ -104,9 +106,17 @@ jobs:
           JOBS=$(nproc) Tools/emulatorjs/build-dolphin.sh
 
       - uses: actions/download-artifact@v4
+        if: needs.bench.result == 'success'
         with:
           name: perf-bench
           path: ${{ runner.temp }}/test
+
+      - name: Fetch gxtest.dol
+        run: |
+          mkdir -p "$TEST_DIR"
+          curl -fsSL --retry 3 -o "$TEST_DIR/gxtest.dol" \
+            https://raw.githubusercontent.com/alishobeiri/gamecube-webgpu/833644c0581bdfa31dde738074c3b977d511468f/testrom/gxtest.dol
+          echo "034496e23ea717d523452823f9ef24b63f78acccdb5e61bfbd81399481f8b673  $TEST_DIR/gxtest.dol" | sha256sum -c -
 
       - name: Install EmulatorJS and Playwright
         run: |
@@ -115,28 +125,33 @@ jobs:
           (cd "$TEST_DIR/pw" && npm init -y >/dev/null && npm install "playwright@$PLAYWRIGHT_VERSION" \
             && npx playwright install --with-deps chromium)
 
-      - name: Run perf-bench
+      - name: Run the discs
         run: |
           set +e
-          OUT_DIR="$OUT_DIR" EJS_DATA_DIR="$TEST_DIR/ejs/package/data" PLAYWRIGHT_DIR="$TEST_DIR/pw" \
-            SYSTEM_ZIP="$OUT_DIR/dolphin-sys.zip" EJS_DEBUG=1 BOOT_TIMEOUT_MS=300000 \
-            node Tools/emulatorjs/boot-test.mjs dolphin "$TEST_DIR/perf-bench.dol" "$TEST_DIR/result" \
-            2>&1 | tee "$TEST_DIR/boot-test.log"
-          status=${PIPESTATUS[0]}
-          {
-            echo "### PROXY_TO_PTHREAD=$PROXY_TO_PTHREAD (boot-test exit $status)"
-            echo '```'
-            grep -h '\[dolphin-perf\]' "$TEST_DIR/result/console.log" || echo 'no [dolphin-perf] lines'
-            grep -hE 'timer|frames per second|fps' "$TEST_DIR/boot-test.log" | tail -5
-            echo '```'
-          } | tee -a "$GITHUB_STEP_SUMMARY"
-          grep -q '\[dolphin-perf\]' "$TEST_DIR/result/console.log"
+          failed=0
+          for disc in perf-bench gxtest; do
+            [ -f "$TEST_DIR/$disc.dol" ] || { echo "### $disc: not built" | tee -a "$GITHUB_STEP_SUMMARY"; continue; }
+            OUT_DIR="$OUT_DIR" EJS_DATA_DIR="$TEST_DIR/ejs/package/data" PLAYWRIGHT_DIR="$TEST_DIR/pw" \
+              SYSTEM_ZIP="$OUT_DIR/dolphin-sys.zip" EJS_DEBUG=1 BOOT_TIMEOUT_MS=300000 \
+              node Tools/emulatorjs/boot-test.mjs dolphin "$TEST_DIR/$disc.dol" "$TEST_DIR/result-$disc" \
+              2>&1 | tee "$TEST_DIR/boot-test-$disc.log"
+            status=${PIPESTATUS[0]}
+            {
+              echo "### $disc, PROXY_TO_PTHREAD=$PROXY_TO_PTHREAD (boot-test exit $status)"
+              echo '```'
+              grep -h '\[dolphin-perf\]' "$TEST_DIR/result-$disc/console.log" || echo 'no [dolphin-perf] lines'
+              grep -hE '^soak' "$TEST_DIR/boot-test-$disc.log"
+              echo '```'
+            } | tee -a "$GITHUB_STEP_SUMMARY"
+            grep -q '\[dolphin-perf\]' "$TEST_DIR/result-$disc/console.log" || failed=1
+          done
+          exit $failed
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: perf-result-proxy-${{ matrix.proxy }}
           path: |
-            ${{ runner.temp }}/test/result/
-            ${{ runner.temp }}/test/boot-test.log
+            ${{ runner.temp }}/test/result-*/
+            ${{ runner.temp }}/test/boot-test-*.log
           if-no-files-found: warn

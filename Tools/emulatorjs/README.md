@@ -82,7 +82,7 @@ console, so it shows without EmulatorJS's debug mode.
 `perf-bench/` is a small GameCube program that loads the CPU (integer, memory and paired-single work) and the
 graphics pipe (3,000 triangles a frame) like a game. Build it with devkitPPC (`perf-bench/build.sh <out-dir>`,
 for example in the `devkitpro/devkitppc` container). The `EmulatorJS core speed` workflow
-(`.github/workflows/emulatorjs-perf.yml`) builds it and both thread layouts, runs each for 60 s in headless
+(`.github/workflows/emulatorjs-perf.yml`) builds it and both thread layouts, runs it and `gxtest.dol` for 60 s each in headless
 Chrome and lists the `[dolphin-perf]` lines in the job summary. The runners render with SwiftShader, so compare
 the layouts with each other, not with a browser on a real GPU.
 
