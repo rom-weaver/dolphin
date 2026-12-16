@@ -218,12 +218,13 @@ static void Count(Core::System& system, std::chrono::steady_clock::time_point ru
   if (elapsed < INTERVAL)
     return;
   const double seconds = std::chrono::duration<double>(elapsed).count();
-  const auto& metrics = system.GetPerfMetrics();
+  // GetSpeed() is emulated time over wall time, measured at every field's throttle point. The FPS
+  // and VPS counters only update from Dolphin's on-screen statistics, which the core does not draw.
+  const double speed = system.GetPerfMetrics().GetSpeed();
   const double target = system.GetVideoInterface().GetTargetRefreshRate();
-  const double vps = metrics.GetVPS();
-  printf("[dolphin-perf] game speed %.0f%% (%.1f of %.1f fields/s), %.1f frames/s, "
+  printf("[dolphin-perf] game speed %.0f%% (%.1f of %.1f fields/s), "
          "%.1f retro_run/s at %.1f ms, GPU loop %.1f ms, out of time in %.0f%% of loops, %s\n",
-         target > 0 ? 100.0 * vps / target : 0.0, vps, target, metrics.GetFPS(), s_runs / seconds,
+         100.0 * speed, speed * target, target, s_runs / seconds,
          s_runs ? s_run_ms / s_runs : 0.0, s_gpu_loops ? s_gpu_ms / s_gpu_loops : 0.0,
          s_gpu_loops ? 100.0 * s_out_of_time / s_gpu_loops : 0.0,
          emscripten_is_main_browser_thread() ? "page thread" : "frontend thread");

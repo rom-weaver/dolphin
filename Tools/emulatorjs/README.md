@@ -75,7 +75,7 @@ the page thread only handles input, audio and EmulatorJS's own UI. A slow frame 
 ## Speed
 
 The core prints a `[dolphin-perf]` line to the browser console every 5 s: game speed against full speed
-(emulated video fields per second), frames per second, `retro_run` calls per second and their length, the
+(emulated time against real time, and the video fields per second that makes), `retro_run` calls per second and their length, the
 GPU loop's share, how often it ran out of time, and which thread runs it. EmulatorJS forwards core output to
 the console only in debug mode (`?debug=1` on the test page, `EJS_DEBUG=1` for the boot test).
 
