@@ -2,6 +2,7 @@
 #include "Audio.h"
 #include "Common/Logging/Log.h"
 #include "Common/Thread.h"
+#include "Core/Core.h"
 #include "Core/Config/MainSettings.h"
 #include "AudioCommon/AudioCommon.h"
 #include "VideoCommon/Present.h"
@@ -10,6 +11,7 @@
 #include <algorithm>
 #include <deque>
 #include <mutex>
+#include <pthread.h>
 #ifdef __EMSCRIPTEN__
 #include <emscripten/threading.h>
 #endif
@@ -139,16 +141,26 @@ void Init()
 }
 
 #ifdef __EMSCRIPTEN__
-// The RetroArch web audio driver (rwebaudio) runs on the main thread. Samples from Dolphin's
-// central processing unit (CPU) thread are queued here and handed to batch_cb from retro_run.
+// RetroArch's audio callback belongs to the thread that calls retro_run (the frontend thread): the
+// page thread, or the program thread in a PROXY_TO_PTHREAD build. Samples from Dolphin's central
+// processing unit (CPU) thread are queued here and handed to batch_cb from retro_run.
 static constexpr size_t QUEUE_CAP_SAMPLES = 24000;  // 0.5 s of stereo frames at 48 kHz
 static std::mutex g_queue_mutex;
 static std::deque<s16> g_queue;  // interleaved stereo s16
 static unsigned g_queue_drop_log{0};
+// Set by the first DrainQueue, which only retro_run and the frontend thread itself call.
+static std::atomic<pthread_t> g_frontend_thread{};
+
+static bool IsFrontendThread()
+{
+  const pthread_t frontend = g_frontend_thread.load(std::memory_order_relaxed);
+  return frontend && pthread_equal(frontend, pthread_self());
+}
 
 void DrainQueue()
 {
-  if (!batch_cb || !emscripten_is_main_runtime_thread())
+  g_frontend_thread.store(pthread_self(), std::memory_order_relaxed);
+  if (!batch_cb)
     return;
   s16 chunk[MAX_SAMPLES * 2];
   for (;;)
@@ -176,7 +188,7 @@ static void PushSamples(const s16* data, size_t frames)
 {
   if (!batch_cb || frames == 0)
     return;
-  if (emscripten_is_main_runtime_thread())
+  if (IsFrontendThread())
   {
     DrainQueue();  // keep order with samples queued from other threads
     batch_cb(data, frames);
@@ -444,6 +456,9 @@ namespace FrameTiming
     if (Libretro::environ_cb(RETRO_ENVIRONMENT_GET_FASTFORWARDING, &is_fast_forwarding))
     {
       Libretro::Audio::g_is_fast_forwarding = is_fast_forwarding;
+#ifdef __EMSCRIPTEN__
+      Core::SetIsThrottlerTempDisabled(is_fast_forwarding);
+#endif
 
       if (is_fast_forwarding)
       {

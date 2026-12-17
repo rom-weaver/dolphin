@@ -84,6 +84,8 @@ class ProgramShaderCache
 public:
   static void BindVertexFormat(const GLVertexFormat* vertex_format);
   static void ReBindVertexFormat();
+  // The vertex array this cache last bound, or 0 when it does not know.
+  static GLuint GetLastVertexArray() { return s_last_VAO; }
   static bool IsValidVertexFormatBound();
   static void InvalidateVertexFormat();
   static void InvalidateVertexFormatIfBound(GLuint vao);
