@@ -9,6 +9,7 @@
 #include <thread>
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
+#include <emscripten/html5.h>
 #include <emscripten/threading.h>
 #endif
 
@@ -225,13 +226,25 @@ static void Count(Core::System& system, std::chrono::steady_clock::time_point ru
   const double target = system.GetVideoInterface().GetTargetRefreshRate();
   // emscripten_log goes straight to the browser console. EmulatorJS forwards printf output only in
   // its debug mode, so this line shows in a normal page too.
+  // A picture that stays black while the game runs is a lost WebGL context, a GL error, or a game
+  // that hands over no new frames; these three tell which.
+  const EMSCRIPTEN_WEBGL_CONTEXT_HANDLE context = emscripten_webgl_get_current_context();
+  const bool context_lost = context && emscripten_is_webgl_context_lost(context);
+  char gl_state[32] = "";
+  if (context_lost)
+    snprintf(gl_state, sizeof(gl_state), ", WebGL context lost");
+  else if (const GLenum gl_error = context ? glGetError() : GL_NO_ERROR; gl_error != GL_NO_ERROR)
+    snprintf(gl_state, sizeof(gl_state), ", GL error 0x%04X", gl_error);
   emscripten_log(EM_LOG_CONSOLE | EM_LOG_INFO, "[dolphin-perf] game speed %.0f%% (%.1f of %.1f fields/s), "
-         "%.1f retro_run/s at %.1f ms, GPU loop %.1f ms (%.1f ms working), out of time in %.0f%% of loops, %s",
+         "%.1f retro_run/s at %.1f ms, GPU loop %.1f ms (%.1f ms working), out of time in %.0f%% of loops, "
+         "showed %.1f new and %.1f repeated frames/s, %s%s",
          100.0 * speed, speed * target, target, s_runs / seconds,
          s_runs ? s_run_ms / s_runs : 0.0, s_gpu_loops ? s_gpu_ms / s_gpu_loops : 0.0,
          s_gpu_loops ? s_gpu_busy_ms / s_gpu_loops : 0.0,
          s_gpu_loops ? 100.0 * s_out_of_time / s_gpu_loops : 0.0,
-         emscripten_is_main_browser_thread() ? "page thread" : "frontend thread");
+         GLContextLR::s_new_frames / seconds, GLContextLR::s_repeated_frames / seconds,
+         emscripten_is_main_browser_thread() ? "page thread" : "frontend thread", gl_state);
+  GLContextLR::s_new_frames = GLContextLR::s_repeated_frames = 0;
   Reset(gpu_end);
 }
 }  // namespace PerfReadout

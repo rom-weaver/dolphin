@@ -399,6 +399,7 @@ void GLContextLR::Swap()
   // corner.
   glDisable(GL_SCISSOR_TEST);
   CaptureGLHandoffState(&s_frontend_state, false);
+  (VideoCommon::g_is_duplicate_frame ? s_repeated_frames : s_new_frames)++;
 #endif
   Libretro::Video::video_cb(VideoCommon::g_is_duplicate_frame ? nullptr : RETRO_HW_FRAME_BUFFER_VALID,
         m_backbuffer_width, m_backbuffer_height, 0);
