@@ -27,7 +27,7 @@ index bf3af3c..32d4f71 100644
  autoAddDeps(LibraryRWebAudio, '$RWA');
  addToLibrary(LibraryRWebAudio);
 diff --git a/frontend/drivers/platform_emulatorjs.c b/frontend/drivers/platform_emulatorjs.c
-index c7bf18b..62e7cf4 100644
+index c7bf18b..643aae4 100644
 --- a/frontend/drivers/platform_emulatorjs.c
 +++ b/frontend/drivers/platform_emulatorjs.c
 @@ -91,6 +91,8 @@ typedef struct
@@ -85,7 +85,7 @@ index c7bf18b..62e7cf4 100644
  }
  
  #else
-@@ -744,29 +768,149 @@ static int thread_main(int argc, char *argv[])
+@@ -744,29 +768,164 @@ static int thread_main(int argc, char *argv[])
  
  static int _main_argc;
  static char** _main_argv;
@@ -93,19 +93,35 @@ index c7bf18b..62e7cf4 100644
 +static pthread_cond_t main_args_cond = PTHREAD_COND_INITIALIZER;
 +static bool main_args_ready;
 +void gfx_ctx_emscripten_webgl_precreate(void);
++
++/* Runs on the program thread's event loop until callMain hands over the arguments. */
++static void wait_for_main_args(void)
++{
++   bool ready;
++   pthread_mutex_lock(&main_args_mutex);
++   ready = main_args_ready;
++   pthread_mutex_unlock(&main_args_mutex);
++   if (!ready)
++      return;
++   emscripten_cancel_main_loop();
++   thread_main(_main_argc, _main_argv);
++}
  
  static void *main_pthread(void* arg)
  {
     emscripten_set_thread_name(pthread_self(), "Application main thread");
     emscripten_platform_data->program_thread_id = pthread_self();
-+   /* Make the WebGL context now, while the page thread is free (see emscriptenwebgl_ctx.c). */
-+   /* proxy-exports.js starts this thread before EmulatorJS's callMain for that reason. */
+-   thread_main(_main_argc, _main_argv);
++   /* Make the WebGL context and draw to it now, while the page thread is free (see */
++   /* emscriptenwebgl_ctx.c). proxy-exports.js starts this thread before EmulatorJS's callMain for */
++   /* that reason. */
 +   gfx_ctx_emscripten_webgl_precreate();
-+   pthread_mutex_lock(&main_args_mutex);
-+   while (!main_args_ready)
-+      pthread_cond_wait(&main_args_cond, &main_args_mutex);
-+   pthread_mutex_unlock(&main_args_mutex);
-    thread_main(_main_argc, _main_argv);
++   /* Chrome presents what a worker drew when the worker returns to its event loop. The first time, */
++   /* it makes the objects for that with a round trip to the page thread, and when it composites */
++   /* without a GPU it blocks this thread until the page thread answers. A page thread that waits */
++   /* for one of the exports below never answers, and the page freezes. So wait for callMain on the */
++   /* event loop, not blocked, to let the first frame out before EmulatorJS calls an export. */
++   emscripten_set_main_loop(wait_for_main_args, 250, 0);
     return NULL;
  }
  
@@ -238,7 +254,7 @@ index c7bf18b..62e7cf4 100644
     
     int ret = 0;
     uint32_t system_info;
-@@ -839,17 +983,52 @@ int main(int argc, char *argv[])
+@@ -839,17 +998,52 @@ int main(int argc, char *argv[])
     /* instead, we run the RetroArch main loop with setImmediate and just wait on a signal if we need RAF */
     emscripten_lock_init(&emscripten_platform_data->raf_lock);
     emscripten_condvar_init(&emscripten_platform_data->raf_cond);
@@ -294,10 +310,20 @@ index c7bf18b..62e7cf4 100644
     ret = thread_main(argc, argv);
  #endif
 diff --git a/gfx/drivers_context/emscriptenwebgl_ctx.c b/gfx/drivers_context/emscriptenwebgl_ctx.c
-index d19b3a1..bcc030d 100644
+index d19b3a1..b2fe506 100644
 --- a/gfx/drivers_context/emscriptenwebgl_ctx.c
 +++ b/gfx/drivers_context/emscriptenwebgl_ctx.c
-@@ -95,17 +95,16 @@ static void gfx_ctx_emscripten_webgl_destroy(void *data)
+@@ -21,6 +21,9 @@
+ 
+ #include <emscripten/emscripten.h>
+ #include <emscripten/html5.h>
++#ifdef PROXY_TO_PTHREAD
++#include <GLES2/gl2.h>
++#endif
+ #include "../../frontend/drivers/platform_emscripten.h"
+ 
+ #ifdef HAVE_CONFIG_H
+@@ -95,17 +98,16 @@ static void gfx_ctx_emscripten_webgl_destroy(void *data)
     if (!emscripten)
        return;
  
@@ -319,7 +345,7 @@ index d19b3a1..bcc030d 100644
     EmscriptenWebGLContextAttributes attrs = {0};
     emscripten_webgl_init_context_attributes(&attrs);
     attrs.alpha = true;
-@@ -124,10 +123,40 @@ static void *gfx_ctx_emscripten_webgl_init(void *video_driver)
+@@ -124,10 +126,49 @@ static void *gfx_ctx_emscripten_webgl_init(void *video_driver)
     attrs.renderViaOffscreenBackBuffer = false;
     attrs.proxyContextToMainThread = EMSCRIPTEN_WEBGL_CONTEXT_PROXY_DISALLOW;
  
@@ -342,8 +368,17 @@ index d19b3a1..bcc030d 100644
 +#ifdef PROXY_TO_PTHREAD
 +void gfx_ctx_emscripten_webgl_precreate(void)
 +{
-+   if (!gfx_ctx_emscripten_webgl_create())
++   EMSCRIPTEN_WEBGL_CONTEXT_HANDLE ctx = gfx_ctx_emscripten_webgl_create();
++   if (!ctx)
++   {
 +      RARCH_ERR("[EMSCRIPTEN/WebGL]: Failed to initialize webgl\n");
++      return;
++   }
++   /* Draw once, so that Chrome presents a first frame before RetroArch starts */
++   /* (see main_pthread in platform_emulatorjs.c). */
++   emscripten_webgl_make_context_current(ctx);
++   glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
++   glClear(GL_COLOR_BUFFER_BIT);
 +}
 +#endif
 +
