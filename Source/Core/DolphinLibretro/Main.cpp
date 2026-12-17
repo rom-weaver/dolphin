@@ -26,6 +26,7 @@
 #include "Common/Thread.h"
 #include "Common/scmrev.h"
 #include "Common/Version.h"
+#include "Core/CoreTiming.h"
 #include "Core/ActionReplay.h"
 #include "Core/BootManager.h"
 #include "Core/Config/GraphicsSettings.h"
@@ -263,13 +264,24 @@ static void Count(Core::System& system, std::chrono::steady_clock::time_point ru
     profile[i] = static_cast<double>(static_cast<u32>(now_value - s_profile_last[i])) / seconds;
     s_profile_last[i] = now_value;
   }
+  // Emulated CPU cycles: those the game's code ran, and those skipped while it sat idle.
+  static u64 s_ticks_last, s_idle_last;
+  const u64 ticks_now = system.GetCoreTiming().GetTicks();
+  const u64 idle_now = system.GetCoreTiming().GetIdleTicks();
+  const double cycles_run =
+      static_cast<double>((ticks_now - s_ticks_last) - (idle_now - s_idle_last)) / seconds / 1e6;
+  const double cycles_idle = static_cast<double>(idle_now - s_idle_last) / seconds / 1e6;
+  s_ticks_last = ticks_now;
+  s_idle_last = idle_now;
   char top_interpreted[160];
   gcw_jit_profile_top(top_interpreted, sizeof(top_interpreted));
-  emscripten_log(EM_LOG_CONSOLE | EM_LOG_INFO, "[dolphin-perf] cpu thread per second: %.0f ms in game code, "
+  emscripten_log(EM_LOG_CONSOLE | EM_LOG_INFO, "[dolphin-perf] cpu thread per second: %.0f ms in game code for %.0fM cycles "
+         "(%.0fM more skipped as idle), "
          "%.0f ms in timed events, %.0f ms translating; %.0fk blocks entered, %.0f%% of them "
          "interpreted; %.0fk interpreter calls and %.0fk slow memory accesses from translated code; "
          "most interpreted: %s",
-         profile[2] / 1000.0, profile[0] / 1000.0, profile[1] / 1000.0, profile[3] / 1000.0,
+         profile[2] / 1000.0, cycles_run, cycles_idle, profile[0] / 1000.0, profile[1] / 1000.0,
+         profile[3] / 1000.0,
          profile[3] > 0.0 ? 100.0 * profile[4] / profile[3] : 0.0, profile[5] / 1000.0,
          profile[6] / 1000.0, top_interpreted[0] ? top_interpreted : "none");
   Reset(gpu_end);

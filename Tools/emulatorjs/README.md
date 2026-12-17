@@ -94,7 +94,8 @@ old core from the current one. The line goes straight to the
 console, so it shows without EmulatorJS's debug mode.
 
 A second line, `[dolphin-perf] cpu thread per second: ...`, says where the emulated CPU's time went:
-milliseconds in the game's own code, in timed events (video, audio, disc) and in translating blocks,
+milliseconds in the game's own code and the emulated CPU cycles that bought (with the cycles skipped as idle),
+milliseconds in timed events (video, audio, disc) and in translating blocks,
 how many blocks the run loop entered and what share the interpreter ran, how often translated code
 called the interpreter or left the fast memory path, and which instructions it sent to the interpreter most.
 Time the CPU thread spends blocked inside a block, such as on a full FIFO, counts as game code.
