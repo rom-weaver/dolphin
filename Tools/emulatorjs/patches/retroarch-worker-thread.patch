@@ -27,10 +27,21 @@ index bf3af3c..32d4f71 100644
  autoAddDeps(LibraryRWebAudio, '$RWA');
  addToLibrary(LibraryRWebAudio);
 diff --git a/frontend/drivers/platform_emulatorjs.c b/frontend/drivers/platform_emulatorjs.c
-index c7bf18b..62e7cf4 100644
+index c7bf18b..8264f93 100644
 --- a/frontend/drivers/platform_emulatorjs.c
 +++ b/frontend/drivers/platform_emulatorjs.c
-@@ -91,6 +91,8 @@ typedef struct
+@@ -63,6 +63,10 @@
+ #include <emscripten/wasm_worker.h>
+ #include <emscripten/proxying.h>
+ #include <emscripten/atomic.h>
++#include <stdatomic.h>
++#include <limits.h>
++#include <stdbool.h>
++#include <stdlib.h>
+ #define PLATFORM_SETVAL(type, addr, val) emscripten_atomic_store_##type(addr, val)
+ #define PLATFORM_GETVAL(type, addr) emscripten_atomic_load_##type(addr)
+ #else
+@@ -91,6 +95,8 @@ typedef struct
     pthread_t program_thread_id;
     emscripten_lock_t raf_lock;
     emscripten_condvar_t raf_cond;
@@ -39,7 +50,7 @@ index c7bf18b..62e7cf4 100644
  #endif
     uint64_t memory_used;
     uint64_t memory_limit;
-@@ -161,10 +163,25 @@ void set_vsync(int enabled)
+@@ -161,10 +167,25 @@ void set_vsync(int enabled)
  
  /* javascript callbacks */
  
@@ -65,11 +76,18 @@ index c7bf18b..62e7cf4 100644
     if (!emscripten_platform_data)
        return;
     PLATFORM_SETVAL(u32, &emscripten_platform_data->canvas_width,        width);
-@@ -343,10 +360,17 @@ static void set_raf_interval(void *data)
+@@ -343,10 +364,48 @@ static void set_raf_interval(void *data)
     emscripten_set_main_loop_timing(EM_TIMING_RAF, (int)data);
  }
  
 +static em_proxying_queue *ejs_export_queue;
++/* counts page calls the program thread has run; set once it has reached a frame end */
++static _Atomic uint32_t ejs_calls_run;
++static _Atomic bool ejs_frames_started;
++
++/* How long a frame end keeps taking page calls after the last one, and at most in all. */
++#define EJS_CALL_LINGER_MS 10.0
++#define EJS_CALL_LINGER_MAX_MS 50.0
 +
  void platform_emscripten_wait_for_frame(void)
  {
@@ -80,12 +98,52 @@ index c7bf18b..62e7cf4 100644
 +    * is paused between retro_run calls, so any wait here is time the game loses. Waiting for the
 +    * page's requestAnimationFrame cost about a quarter of the speed in headless Chrome. */
 +   /* Page calls into EmulatorJS's exports run here, between frames. */
-+   if (ejs_export_queue)
++   uint32_t seen;
++   double start, until;
++   if (!ejs_export_queue)
++      return;
++   atomic_store(&ejs_frames_started, true);
++   seen = atomic_load(&ejs_calls_run);
++   emscripten_proxy_execute_queue(ejs_export_queue);
++   if (atomic_load(&ejs_calls_run) == seen)
++      return;
++   /* EmulatorJS often makes several calls in a row, each waiting for the one before. Chrome can */
++   /* hold this thread after a frame until the page thread is free, so the next call would wait */
++   /* for that. Staying here a little longer answers the whole run of calls in one frame. */
++   start = emscripten_get_now();
++   until = start + EJS_CALL_LINGER_MS;
++   for (;;)
++   {
++      double now = emscripten_get_now();
++      if (now >= until || now - start >= EJS_CALL_LINGER_MAX_MS)
++         break;
++      seen = atomic_load(&ejs_calls_run);
 +      emscripten_proxy_execute_queue(ejs_export_queue);
++      if (atomic_load(&ejs_calls_run) != seen)
++         until = emscripten_get_now() + EJS_CALL_LINGER_MS;
++      else
++         emscripten_futex_wait((void*)&ejs_calls_run, seen, 1.0);
++   }
  }
  
  #else
-@@ -744,29 +768,149 @@ static int thread_main(int argc, char *argv[])
+@@ -729,10 +788,14 @@ static int thread_main(int argc, char *argv[])
+ #endif
+ 
+    PlatformEmscriptenGLContextEventInit();
+-   emscripten_set_main_loop(emscripten_mainloop, 0, 0);
+ #ifdef PROXY_TO_PTHREAD
++   /* An fps of 0 schedules the first frame with requestAnimationFrame, which a worker gets from */
++   /* the page; Chrome may not send it while the page thread waits on an export call or the */
++   /* canvas is hidden, and the game never starts. A timer schedules the first frame instead. */
++   emscripten_set_main_loop(emscripten_mainloop, 1000, 0);
+    emscripten_set_main_loop_timing(EM_TIMING_SETIMMEDIATE, 0);
+ #else
++   emscripten_set_main_loop(emscripten_mainloop, 0, 0);
+    emscripten_set_main_loop_timing(EM_TIMING_RAF, 1);
+ #endif
+    rarch_main(argc, argv, NULL);
+@@ -744,29 +807,263 @@ static int thread_main(int argc, char *argv[])
  
  static int _main_argc;
  static char** _main_argv;
@@ -99,8 +157,13 @@ index c7bf18b..62e7cf4 100644
     emscripten_set_thread_name(pthread_self(), "Application main thread");
     emscripten_platform_data->program_thread_id = pthread_self();
 +   /* Make the WebGL context now, while the page thread is free (see emscriptenwebgl_ctx.c). */
-+   /* proxy-exports.js starts this thread before EmulatorJS's callMain for that reason. */
++   /* proxy-exports.js starts this thread before EmulatorJS's callMain for that reason, and */
++   /* holds EmulatorJS back until the context exists: a page that already has the game (a local */
++   /* file) can reach callMain first, and its export calls would then block the page thread. */
 +   gfx_ctx_emscripten_webgl_precreate();
++   MAIN_THREAD_ASYNC_EM_ASM({
++      if (Module["ejsProgramThreadReady"]) Module["ejsProgramThreadReady"]();
++   });
 +   pthread_mutex_lock(&main_args_mutex);
 +   while (!main_args_ready)
 +      pthread_cond_wait(&main_args_cond, &main_args_mutex);
@@ -179,13 +242,122 @@ index c7bf18b..62e7cf4 100644
 +   }
 +}
 +
++/* The page thread must not wait long on the program thread: in Chrome, a worker with an */
++/* OffscreenCanvas can be held after a frame until the page thread is free, so a page that waits */
++/* on it can stop both. Calls that return nothing the page needs are queued without waiting; they */
++/* run in order. Calls that return something wait for a short while once frames are running, or */
++/* longer while the program thread is still loading the game (it needs nothing from the page */
++/* then). If the answer has not come by then, the call still runs later, and the page gets the */
++/* last answer that call gave, or 0 before the first one. */
++#define EJS_EXPORT_WAIT_MS 250.0
++#define EJS_EXPORT_STATE_WAIT_MS 5000.0
++#define EJS_EXPORT_LOADING_WAIT_MS 20000.0
++#define EJS_EXPORT_COUNT (EJS_TOGGLE_MAIN_LOOP + 1)
++
++enum { EJS_CALL_PENDING, EJS_CALL_DONE, EJS_CALL_ABANDONED };
++
++typedef struct
++{
++   ejs_export_call_t c;
++   _Atomic uint32_t state;
++} ejs_pending_call_t;
++
++static intptr_t ejs_last_ret[EJS_EXPORT_COUNT];
++static float ejs_last_ret_f[EJS_EXPORT_COUNT];
++
++static bool ejs_export_returns_nothing(enum ejs_export fn)
++{
++   switch (fn)
++   {
++      case EJS_SYSTEM_RESTART: case EJS_SET_VARIABLE: case EJS_SET_CHEAT: case EJS_RESET_CHEAT:
++      case EJS_SHADER_ENABLE: case EJS_SET_CURRENT_DISK: case EJS_REFRESH_SAVE_FILES:
++      case EJS_SET_VSYNC: case EJS_SET_VIDEO_ROTATION: case EJS_TOGGLE_MAIN_LOOP:
++         return true;
++      default: /* EJS_CMD_SAVEFILES waits: the page reads the save files right after it */
++         return false;
++   }
++}
++
++static void ejs_pending_call_free(ejs_pending_call_t *p)
++{
++   free(p->c.s);
++   free(p->c.s2);
++   free(p);
++}
++
++static void ejs_pending_call_run(void *data)
++{
++   ejs_pending_call_t *p = (ejs_pending_call_t*)data;
++   uint32_t expected     = EJS_CALL_PENDING;
++   ejs_export_run(&p->c);
++   atomic_fetch_add(&ejs_calls_run, 1);
++   emscripten_futex_wake((void*)&ejs_calls_run, INT_MAX);
++   if (atomic_compare_exchange_strong(&p->state, &expected, EJS_CALL_DONE))
++      emscripten_futex_wake((void*)&p->state, 1);
++   else
++      ejs_pending_call_free(p); /* nobody waits for it */
++}
++
 +static ejs_export_call_t *ejs_export_call(ejs_export_call_t *c)
 +{
 +   pthread_t target = emscripten_platform_data ? emscripten_platform_data->program_thread_id : 0;
++   ejs_pending_call_t *p;
++   double deadline, wait_ms;
++   uint32_t expected;
++
 +   if (!target || pthread_equal(target, pthread_self()) || !ejs_export_queue)
++   {
 +      ejs_export_run(c);
-+   else if (!emscripten_proxy_sync(ejs_export_queue, target, ejs_export_run, c))
++      return c;
++   }
++
++   /* the caller's strings may be freed once this returns, so the queued call gets copies */
++   p        = (ejs_pending_call_t*)calloc(1, sizeof(*p));
++   p->c     = *c;
++   p->c.s   = c->s  ? strdup(c->s)  : NULL;
++   p->c.s2  = c->s2 ? strdup(c->s2) : NULL;
++   atomic_store(&p->state, ejs_export_returns_nothing(c->fn) ? EJS_CALL_ABANDONED : EJS_CALL_PENDING);
++   if (!emscripten_proxy_async(ejs_export_queue, target, ejs_pending_call_run, p))
++   {
 +      printf("[ERROR] EmulatorJS export %d did not reach the program thread\n", (int)c->fn);
++      ejs_pending_call_free(p);
++      return c;
++   }
++   if (ejs_export_returns_nothing(c->fn))
++      return c;
++
++   if (!atomic_load(&ejs_frames_started))
++      wait_ms = EJS_EXPORT_LOADING_WAIT_MS;
++   /* a state save or load hands the page a file to read or write, so it waits longer */
++   else if (c->fn == EJS_SAVE_STATE_INFO || c->fn == EJS_LOAD_STATE || c->fn == EJS_CMD_SAVEFILES)
++      wait_ms = EJS_EXPORT_STATE_WAIT_MS;
++   else
++      wait_ms = EJS_EXPORT_WAIT_MS;
++   deadline = emscripten_get_now() + wait_ms;
++   while (atomic_load(&p->state) == EJS_CALL_PENDING)
++   {
++      double left = deadline - emscripten_get_now();
++      if (left <= 0)
++         break;
++      emscripten_futex_wait((void*)&p->state, EJS_CALL_PENDING, left);
++   }
++
++   expected = EJS_CALL_PENDING;
++   if (atomic_compare_exchange_strong(&p->state, &expected, EJS_CALL_ABANDONED))
++   {
++      /* still queued or running; it frees itself when it ends */
++      printf("[WARN] EmulatorJS export %d waited %.0f ms for the program thread; using its last answer\n",
++            (int)c->fn, wait_ms);
++      c->ret   = ejs_last_ret[c->fn];
++      c->ret_f = ejs_last_ret_f[c->fn];
++      return c;
++   }
++
++   c->ret                 = p->c.ret;
++   c->ret_f               = p->c.ret_f;
++   ejs_last_ret[c->fn]    = c->ret;
++   ejs_last_ret_f[c->fn]  = c->ret_f;
++   ejs_pending_call_free(p);
 +   return c;
 +}
 +
@@ -238,7 +410,7 @@ index c7bf18b..62e7cf4 100644
     
     int ret = 0;
     uint32_t system_info;
-@@ -839,17 +983,52 @@ int main(int argc, char *argv[])
+@@ -839,17 +1136,52 @@ int main(int argc, char *argv[])
     /* instead, we run the RetroArch main loop with setImmediate and just wait on a signal if we need RAF */
     emscripten_lock_init(&emscripten_platform_data->raf_lock);
     emscripten_condvar_init(&emscripten_platform_data->raf_cond);
