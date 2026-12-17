@@ -6,6 +6,10 @@
 #include "DolphinLibretro/Common/Options.h"
 #include "DolphinLibretro/VideoContexts/ContextStatus.h"
 #include "DolphinLibretro/Video.h"
+#ifdef __EMSCRIPTEN__
+#include "VideoBackends/OGL/OGLGfx.h"
+#include "VideoBackends/OGL/ProgramShaderCache.h"
+#endif
 
 #include <cstring>
 #include <memory>
@@ -58,11 +62,17 @@ struct GLHandoffState
 GLHandoffState s_frontend_state;
 GLHandoffState s_dolphin_state;
 
-void CaptureGLHandoffState(GLHandoffState* state)
+// Reads Dolphin's own record of the state, not the GL context. A WebGL state query waits for the
+// browser's GPU process to finish every queued draw, which stalled the frame twice per retro_run.
+// Dolphin keeps the scissor test on between draws, so the caller passes it.
+void CaptureGLHandoffState(GLHandoffState* state, bool scissor_test)
 {
-  state->scissor_test = glIsEnabled(GL_SCISSOR_TEST);
-  glGetBooleanv(GL_COLOR_WRITEMASK, state->color_mask);
-  glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &state->vertex_array);
+  state->scissor_test = scissor_test;
+  OGL::GetOGLGfx()->GetColorMask(state->color_mask);
+  state->vertex_array = static_cast<GLint>(OGL::ProgramShaderCache::GetLastVertexArray());
+  // The cache forgets the binding when a vertex format is deleted; only then ask the context.
+  if (state->vertex_array == 0)
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &state->vertex_array);
   state->valid = true;
 }
 
@@ -388,7 +398,7 @@ void GLContextLR::Swap()
   // RetroArch does not reset it. The scaled canvas draw would clip to that box, showing a zoomed
   // corner.
   glDisable(GL_SCISSOR_TEST);
-  CaptureGLHandoffState(&s_frontend_state);
+  CaptureGLHandoffState(&s_frontend_state, false);
 #endif
   Libretro::Video::video_cb(VideoCommon::g_is_duplicate_frame ? nullptr : RETRO_HW_FRAME_BUFFER_VALID,
         m_backbuffer_width, m_backbuffer_height, 0);
@@ -400,9 +410,9 @@ void GLContextLR::Swap()
 void GLContextLR::ToFrontend()
 {
 #ifdef __EMSCRIPTEN__
-  if (!s_frontend_state.valid)
+  if (!s_frontend_state.valid || !g_gfx)
     return;
-  CaptureGLHandoffState(&s_dolphin_state);
+  CaptureGLHandoffState(&s_dolphin_state, true);
   ApplyGLHandoffState(s_frontend_state);
 #endif
 }

@@ -100,6 +100,13 @@ public:
   {
     m_system_framebuffer->SetFBO(fbo);
   }
+
+  // The color write mask Dolphin last set (red, green, blue, alpha).
+  void GetColorMask(GLboolean* mask) const
+  {
+    mask[0] = mask[1] = mask[2] = m_current_blend_state.color_update;
+    mask[3] = m_current_blend_state.alpha_update;
+  }
 #endif
 
 private:
