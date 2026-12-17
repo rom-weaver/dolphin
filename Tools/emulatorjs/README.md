@@ -320,6 +320,11 @@ The final link therefore needs `-sALLOW_TABLE_GROWTH=1`, which `build-dolphin.sh
 The modules import the C++ helpers by function pointer, never by export name.
 Optimized links (`-O3` in the RetroArch Makefile) minify the Wasm export names.
 
+Each module carries a `metadata.code.branch_hint` section that marks the main-RAM side of every load and store as the usual one.
+Engines that read it (Chrome does) keep the rare side out of the hot path; others ignore the section.
+Accesses outside main RAM (locked cache, graphics FIFO, BAT-mapped memory, hardware registers) take one helper call.
+The `BRANCH_HINTS`, `MEMORY_HELPER`, `HELPER_EXC` and `LOCAL_NPC` switches in `WasmJit.cpp` turn these paths off for bisecting.
+
 Translated floating point code simplifies Dolphin's behavior in four ways:
 
 - Floating-point status and control register (FPSCR) result and exception flags are not updated.

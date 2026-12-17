@@ -40,6 +40,7 @@
 #include "Common/CommonTypes.h"
 #include "Common/FloatUtils.h"
 #include "Common/Logging/Log.h"
+#include "Common/Swap.h"
 #include "Core/Config/MainSettings.h"
 #include "Core/Core.h"
 #include "Core/CoreTiming.h"
@@ -137,6 +138,14 @@ constexpr bool CHAIN_EXT = true;
 constexpr bool REGION_LAZY = true;
 constexpr bool FAST_L1 = true;  // direct access to the locked cache at 0xE0000000
 u32 s_gp_batch = 256;           // gather pipe bytes collected before the FIFO hand-over
+// BRANCH_HINTS tells the engine which side of a generated `if` usually runs (the
+// "metadata.code.branch_hint" section), so it moves the rare side out of the hot path.
+// MEMORY_HELPER sends every access outside main RAM to one helper call (SlowRead / SlowWrite)
+// instead of generating the locked cache, FIFO, BAT and hardware register code at each access.
+// HELPER_EXC checks for an exception only after a memory helper call, the one place a load or
+// store can raise it. LOCAL_NPC keeps a translated branch's next pc in a local until the block
+// exit stores it, and lets an exit with one possible target skip the comparisons.
+constexpr bool BRANCH_HINTS = true, MEMORY_HELPER = true, HELPER_EXC = true, LOCAL_NPC = true;
 constexpr bool FAST_RAM = true, FAST_PSQ = true, CACHE_CR = true, LAZY_REGS = true, REGIONS = true;
 // Counters for gcw_jit_stat(): the CPU thread writes, anything can read (shared memory).
 volatile u32 s_stat_jits, s_stat_modules, s_stat_blocks, s_stat_rejected;
@@ -229,9 +238,9 @@ EMSCRIPTEN_KEEPALIVE void gcw_jit_profile_top(char* out, u32 size)
     if (!total || !s_prof_op_calls[slot] || used >= size)
       break;
     const GekkoOPInfo* info = PPCTables::GetOpInfo(UGeckoInstruction(s_prof_op_inst[slot]), 0);
-    used += snprintf(out + used, size - used, "%s%s %.0f%%", used ? ", " : "",
-                     info && info->opname ? info->opname : "?",
-                     100.0 * s_prof_op_calls[slot] / total);
+    used +=
+        snprintf(out + used, size - used, "%s%s %.0f%%", used ? ", " : "",
+                 info && info->opname ? info->opname : "?", 100.0 * s_prof_op_calls[slot] / total);
   }
   std::memset(s_prof_op_calls, 0, sizeof(s_prof_op_calls));
 }
@@ -286,6 +295,141 @@ EMSCRIPTEN_KEEPALIVE void gcw_j_w64(u64 v, u32 a)
 {
   s_prof_slow_memory = s_prof_slow_memory + 1;
   s_mmu->Write<u64>(v, a);
+}
+}  // extern "C"
+
+// Accesses outside main RAM, out of line (MEMORY_HELPER): the locked cache, the graphics FIFO,
+// memory mapped through the BAT table or Dolphin's fake VMEM, hardware registers, then the MMU. The
+// order and the checks are those of the code Gen::Read and Gen::Write generate inline.
+static u8* SlowHostPointer(u32 a, u32 size)
+{
+  if (s_l1_size != 0 && FAST_L1 && a - 0xE0000000u < s_l1_size - size + 1)
+    return reinterpret_cast<u8*>(static_cast<uintptr_t>(s_l1_base + (a & 0x0FFFFFFF)));
+  return nullptr;
+}
+static u8* SlowMappedPointer(u32 a, u32 size)
+{
+  if (!FAST_BAT)
+    return nullptr;
+  u32 physical = a;
+  if (s_ppc->msr.DR)
+  {
+    const u32 bat =
+        reinterpret_cast<const u32*>(static_cast<uintptr_t>(s_dbat))[a >> PowerPC::BAT_INDEX_SHIFT];
+    constexpr u32 valid = PowerPC::BAT_MAPPED_BIT | PowerPC::BAT_PHYSICAL_BIT;
+    physical = (bat & valid) == valid ?
+                   (bat & PowerPC::BAT_RESULT_MASK) | (a & (PowerPC::BAT_PAGE_SIZE - 1)) :
+                   0xFFFFFFFFu;
+  }
+  if (physical < s_ram_limit)
+    return reinterpret_cast<u8*>(static_cast<uintptr_t>(s_ram_base + physical));
+  if (s_vmem_base && (physical & 0xFE000000u) == 0x7E000000u &&
+      (physical & s_vmem_mask) < s_vmem_mask - size + 1)
+    return reinterpret_cast<u8*>(static_cast<uintptr_t>(s_vmem_base + (physical & s_vmem_mask)));
+  return nullptr;
+}
+static bool SlowIsGatherPipe(u32 a)
+{
+  return (a & 0xFFFFF000u) == 0xCC008000u && s_ppc->msr.DR;
+}
+static bool SlowIsIo(u32 a)
+{
+  return (a & 0xFFFF0000u) == 0xCC000000u && (a & 0xFFFFF000u) != 0xCC008000u && s_ppc->msr.DR;
+}
+template <typename T>
+static T SlowLoad(const u8* p)
+{
+  T v;
+  std::memcpy(&v, p, sizeof(T));
+  return Common::FromBigEndian(v);
+}
+template <typename T>
+static void SlowStore(u8* p, T v)
+{
+  v = Common::FromBigEndian(v);
+  std::memcpy(p, &v, sizeof(T));
+}
+template <typename T>
+static void SlowGatherPipeWrite(T v)
+{
+  SlowStore<T>(s_ppc->gather_pipe_ptr, v);
+  s_ppc->gather_pipe_ptr += sizeof(T);
+  if (static_cast<u32>(s_ppc->gather_pipe_ptr - s_ppc->gather_pipe_base_ptr) >= s_gp_batch)
+    s_system->GetGPFifo().FastCheckGatherPipe();
+}
+template <typename T>
+static T SlowRead(u32 a)
+{
+  if (const u8* p = SlowHostPointer(a, sizeof(T)))
+    return SlowLoad<T>(p);
+  if (const u8* p = SlowMappedPointer(a, sizeof(T)))
+    return SlowLoad<T>(p);
+  if constexpr (sizeof(T) == 2 || sizeof(T) == 4)
+  {
+    if (SlowIsIo(a))
+      return s_system->GetMemory().GetMMIOMapping()->Read<T>(*s_system, a & 0x0FFFFFFF);
+  }
+  s_prof_slow_memory = s_prof_slow_memory + 1;
+  return s_mmu->Read<T>(a);
+}
+template <typename T>
+static void SlowWrite(T v, u32 a)
+{
+  if (u8* p = SlowHostPointer(a, sizeof(T)))
+    return SlowStore<T>(p, v);
+  if (SlowIsGatherPipe(a))
+  {
+    if constexpr (sizeof(T) == 8)
+    {
+      SlowGatherPipeWrite<u32>(static_cast<u32>(v >> 32));
+      SlowGatherPipeWrite<u32>(static_cast<u32>(v));
+    }
+    else
+      SlowGatherPipeWrite<T>(v);
+    return;
+  }
+  if (u8* p = SlowMappedPointer(a, sizeof(T)))
+    return SlowStore<T>(p, v);
+  if constexpr (sizeof(T) == 2 || sizeof(T) == 4)
+  {
+    if (SlowIsIo(a))
+      return s_system->GetMemory().GetMMIOMapping()->Write<T>(*s_system, a & 0x0FFFFFFF, v);
+  }
+  s_prof_slow_memory = s_prof_slow_memory + 1;
+  s_mmu->Write<T>(v, a);
+}
+extern "C" {
+EMSCRIPTEN_KEEPALIVE u32 gcw_j_sr8(u32 a)
+{
+  return SlowRead<u8>(a);
+}
+EMSCRIPTEN_KEEPALIVE u32 gcw_j_sr16(u32 a)
+{
+  return SlowRead<u16>(a);
+}
+EMSCRIPTEN_KEEPALIVE u32 gcw_j_sr32(u32 a)
+{
+  return SlowRead<u32>(a);
+}
+EMSCRIPTEN_KEEPALIVE u64 gcw_j_sr64(u32 a)
+{
+  return SlowRead<u64>(a);
+}
+EMSCRIPTEN_KEEPALIVE void gcw_j_sw8(u32 v, u32 a)
+{
+  SlowWrite<u8>(static_cast<u8>(v), a);
+}
+EMSCRIPTEN_KEEPALIVE void gcw_j_sw16(u32 v, u32 a)
+{
+  SlowWrite<u16>(static_cast<u16>(v), a);
+}
+EMSCRIPTEN_KEEPALIVE void gcw_j_sw32(u32 v, u32 a)
+{
+  SlowWrite<u32>(v, a);
+}
+EMSCRIPTEN_KEEPALIVE void gcw_j_sw64(u64 v, u32 a)
+{
+  SlowWrite<u64>(v, a);
 }
 // hardware registers (0xCC00xxxx with the standard mapping) straight to Dolphin's MMIO handlers
 EMSCRIPTEN_KEEPALIVE u32 gcw_j_io_r16(u32 a)
@@ -355,7 +499,10 @@ static const HelperFn s_helpers[] = {
     GCW_HELPER(gcw_j_perf),   GCW_HELPER(gcw_j_r64),      GCW_HELPER(gcw_j_w64),
     GCW_HELPER(gcw_j_io_r16), GCW_HELPER(gcw_j_io_r32),   GCW_HELPER(gcw_j_io_w16),
     GCW_HELPER(gcw_j_io_w32), GCW_HELPER(gcw_j_gpcheck),  GCW_HELPER(gcw_j_frsqrte),
-    GCW_HELPER(gcw_j_fres),   GCW_HELPER(gcw_j_dcbf),     GCW_HELPER(gcw_j_mftb)};
+    GCW_HELPER(gcw_j_fres),   GCW_HELPER(gcw_j_dcbf),     GCW_HELPER(gcw_j_mftb),
+    GCW_HELPER(gcw_j_sr8),    GCW_HELPER(gcw_j_sr16),     GCW_HELPER(gcw_j_sr32),
+    GCW_HELPER(gcw_j_sr64),   GCW_HELPER(gcw_j_sw8),      GCW_HELPER(gcw_j_sw16),
+    GCW_HELPER(gcw_j_sw32),   GCW_HELPER(gcw_j_sw64)};
 
 // Compiles one module and puts its functions "f0".."f<n-1>" into this thread's function table.
 // Writes the table indices to out[]. Returns 0 on failure.
@@ -373,9 +520,10 @@ EM_JS(int, gcw_jit_instantiate,
           if (!st.imports)
           {
             var names = [
-              'interp',   'r8',     'r16',     'r32',     'w8',   'w16',    'w32',
-              'checkexc', 'idle',   'perf',    'r64',     'w64',  'io_r16', 'io_r32',
-              'io_w16',   'io_w32', 'gpcheck', 'frsqrte', 'fres', 'dcbf',   'mftb'
+              'interp',  'r8',      'r16',  'r32',  'w8',     'w16',    'w32',    'checkexc',
+              'idle',    'perf',    'r64',  'w64',  'io_r16', 'io_r32', 'io_w16', 'io_w32',
+              'gpcheck', 'frsqrte', 'fres', 'dcbf', 'mftb',   'sr8',    'sr16',   'sr32',
+              'sr64',    'sw8',     'sw16', 'sw32', 'sw64'
             ];
             var e = {m : wasmMemory, t : wasmTable};
             for (var i = 0; i < names.length; i++)
@@ -519,8 +667,9 @@ enum
   CONT = 45,  // block end: 1 while time is left and no exception is pending
   FL = 46,    // 46..109: FPRs ps0/ps1 cached as f64 locals (FL + 2*r + slot)
   CRL = 110,  // 110..117: CR fields (Dolphin's 64-bit format) cached as i64 locals
-  IDX = 118
-};  // region functions: which member block runs next
+  IDX = 118,  // region functions: which member block runs next
+  NPC = 119   // next pc set by a translated branch (LOCAL_NPC), until the block exit stores it
+};
 // Imported helper function indices (order of the import section).
 enum
 {
@@ -545,6 +694,14 @@ enum
   FN_FRES,
   FN_DCBF,
   FN_MFTB,
+  FN_SR8,
+  FN_SR16,
+  FN_SR32,
+  FN_SR64,
+  FN_SW8,
+  FN_SW16,
+  FN_SW32,
+  FN_SW64,
   FN_COUNT
 };
 static_assert(std::size(s_helpers) == FN_COUNT, "one helper pointer per FN_* import");
@@ -605,6 +762,35 @@ public:
   }
   void Else() { op(0x05); }
   void End() { op(0x0B); }
+  // Branch hints (the "metadata.code.branch_hint" section): byte offset of an `if` in the function
+  // body and whether it is usually taken. The engine moves the unlikely side out of the way.
+  std::vector<std::pair<u32, u8>> hints;
+  void Hint(bool likely)
+  {
+    if (BRANCH_HINTS)
+      hints.emplace_back(static_cast<u32>(c.b.size()), likely ? 1 : 0);
+  }
+  void IfL()
+  {
+    Hint(true);
+    If();
+  }
+  void IfU()
+  {
+    Hint(false);
+    If();
+  }
+  void IfT(u8 type, bool likely)  // `if` with a result, usually taken or not
+  {
+    Hint(likely);
+    op(0x04);
+    op(type);
+  }
+  void ClearCode()
+  {
+    c.b.clear();
+    hints.clear();
+  }
 
   static u32 addr(const void* p) { return static_cast<u32>(reinterpret_cast<uintptr_t>(p)); }
   u32 gpr(u32 r) const { return addr(&s_ppc->gpr[r]); }
@@ -808,7 +994,11 @@ public:
     call(FN_CHECKEXC);
     op(0x0F);
   }
-  void CheckExc(const Op& o)
+  // Only the memory helpers can raise an exception during a load or store, so with HELPER_EXC the
+  // check sits right after each helper call (LegExc) and the one after the access is left out.
+  const Op* cur_o = nullptr;
+  bool leg_exc = false;
+  void CheckExcNow(const Op& o)
   {
     if (!(o.flags & F_CHECK_EXC))
       return;
@@ -816,9 +1006,32 @@ public:
     ld32();
     I32(EXCEPTION_DSI | EXCEPTION_PROGRAM);
     op(0x71);
-    If();
+    IfU();
     ExitWithException(o);
     End();
+  }
+  void CheckExc(const Op& o)
+  {
+    if (leg_exc)
+    {
+      leg_exc = false;
+      return;
+    }
+    CheckExcNow(o);
+  }
+  void SlimExc()
+  {
+    if (!HELPER_EXC || !cur_o)
+      return;
+    leg_exc = true;
+    CheckExcNow(*cur_o);
+  }
+  void LegExc()
+  {
+    if (!HELPER_EXC || !cur_o)
+      return;
+    leg_exc = true;
+    CheckExcNow(*cur_o);
   }
   // push 0/1: condition register bit `bi` (PowerPC numbering) is set
   void CRBit(u32 bi)
@@ -863,6 +1076,7 @@ public:
     I32(o.inst);
     call(FN_INTERP);
     Reload();
+    leg_exc = false;
     CheckExc(o);
   }
 
@@ -1022,11 +1236,11 @@ public:
     {
       get(T0);
       call(kind == 0 ? FN_R8 : kind == 3 ? FN_R32 : FN_R16);
+      LegExc();
       return;
     }
     RamCheck();
-    op(0x04);
-    op(0x7F);
+    IfT(0x7F, true);
     RamPtr();
     if (kind == 0)
       memb(0x2D, 0);
@@ -1041,10 +1255,19 @@ public:
       Bswap16();
     }
     Else();
+    if (!direct && MEMORY_HELPER)
+    {
+      get(T0);
+      call(kind == 0 ? FN_SR8 : kind == 3 ? FN_SR32 : FN_SR16);
+      SlimExc();
+      End();
+      return;
+    }
     if (direct)  // r1/r2/r13 base: only plain RAM is inline, anything else takes the MMU helper
     {
       get(T0);
       call(kind == 0 ? FN_R8 : kind == 3 ? FN_R32 : FN_R16);
+      LegExc();
       End();
       return;
     }
@@ -1093,6 +1316,7 @@ public:
     {
       get(T0);
       call(FN_R8);
+      LegExc();
     }
     else
     {
@@ -1104,6 +1328,7 @@ public:
       Else();
       get(T0);
       call(kind == 3 ? FN_R32 : FN_R16);
+      LegExc();
       End();
     }
     if (UseMap())
@@ -1118,11 +1343,11 @@ public:
     {
       get(T0);
       call(FN_R64);
+      LegExc();
       return;
     }
     RamCheck();
-    op(0x04);
-    op(0x7E);
+    IfT(0x7E, true);
     RamPtr();
     memb(0x28, 0);
     Bswap32();
@@ -1137,10 +1362,19 @@ public:
     op(0xAD);
     op(0x84);
     Else();
+    if (!direct && MEMORY_HELPER)
+    {
+      get(T0);
+      call(FN_SR64);
+      SlimExc();
+      End();
+      return;
+    }
     if (direct)  // r1/r2/r13 base: only plain RAM is inline, anything else takes the MMU helper
     {
       get(T0);
       call(FN_R64);
+      LegExc();
       End();
       return;
     }
@@ -1187,6 +1421,7 @@ public:
     }
     get(T0);
     call(FN_R64);
+    LegExc();
     if (UseMap())
       End();
     if (UseL1())
@@ -1201,10 +1436,11 @@ public:
       get(v);
       get(T0);
       call(kind == 0 ? FN_W8 : kind == 3 ? FN_W32 : FN_W16);
+      LegExc();
       return;
     }
     RamCheck();
-    If();
+    IfL();
     RamPtr();
     get(v);
     if (kind == 0)
@@ -1222,11 +1458,21 @@ public:
       memb(0x3B, 0);
     }
     Else();
+    if (!direct && MEMORY_HELPER)
+    {
+      get(v);
+      get(T0);
+      call(kind == 0 ? FN_SW8 : kind == 3 ? FN_SW32 : FN_SW16);
+      SlimExc();
+      End();
+      return;
+    }
     if (direct)  // r1/r2/r13 base: only plain RAM is inline, anything else takes the MMU helper
     {
       get(v);
       get(T0);
       call(kind == 0 ? FN_W8 : kind == 3 ? FN_W32 : FN_W16);
+      LegExc();
       End();
       return;
     }
@@ -1284,6 +1530,7 @@ public:
       get(v);
       get(T0);
       call(FN_W8);
+      LegExc();
     }
     else
     {
@@ -1296,6 +1543,7 @@ public:
       get(v);
       get(T0);
       call(kind == 3 ? FN_W32 : FN_W16);
+      LegExc();
       End();
     }
     if (UseMap())
@@ -1312,10 +1560,11 @@ public:
       get(v);
       get(T0);
       call(FN_W64);
+      LegExc();
       return;
     }
     RamCheck();
-    If();
+    IfL();
     RamPtr();
     get(v);
     I64(32);
@@ -1331,11 +1580,21 @@ public:
     Bswap32();
     memb(0x36, 0);
     Else();
+    if (!direct && MEMORY_HELPER)
+    {
+      get(v);
+      get(T0);
+      call(FN_SW64);
+      SlimExc();
+      End();
+      return;
+    }
     if (direct)  // r1/r2/r13 base: only plain RAM is inline, anything else takes the MMU helper
     {
       get(v);
       get(T0);
       call(FN_W64);
+      LegExc();
       End();
       return;
     }
@@ -1396,6 +1655,7 @@ public:
     get(v);
     get(T0);
     call(FN_W64);
+    LegExc();
     if (UseMap())
       End();
     End();
@@ -1441,7 +1701,7 @@ public:
     op(0x6B);
     I32(s_gp_batch);
     op(0x4F);  // count >= batch size
-    If();
+    IfU();
     call(FN_GPCHECK);
     End();
   }
@@ -1673,7 +1933,7 @@ public:
     op(0x71);
     I32(gqr & mask);
     op(0x46);
-    If();
+    IfL();
     if (!store)
     {
       auto one = [&](int dst) {  // value at T0 -> f64 local dst
@@ -1777,7 +2037,7 @@ public:
     I32(3);
     op(0x71);
     op(0x45);
-    If();
+    IfL();
     for (u32 r = rd; r <= 31; r++)
     {
       get(T3);
@@ -2183,7 +2443,16 @@ public:
       if (!(inst & 2))
         target += o.pc;
       if (!(o.flags & F_FOLLOW))
-        WriteNPC(target);
+      {
+        if (LOCAL_NPC)
+        {
+          I32(target);
+          set(NPC);
+          npc_local = true;
+        }
+        else
+          WriteNPC(target);
+      }
       if (inst & 1)
       {
         A(spr(SPR_LR));
@@ -2213,7 +2482,18 @@ public:
         }
         return true;
       }
-      WriteNPC(o.pc + 4);
+      const bool local_npc = LOCAL_NPC;
+      if (local_npc)
+      {
+        // a branch inside the block still leaves ppcState.npc at the next instruction, as before
+        if (o.flags & F_CONDEXIT)
+          WriteNPC(o.pc + 4);
+        I32(o.pc + 4);
+        set(NPC);
+        npc_local = true;
+      }
+      else
+        WriteNPC(o.pc + 4);
       if (!(bo & 4) && !is_ctr_target)
       {
         A(spr(SPR_CTR));
@@ -2254,16 +2534,26 @@ public:
         u32 target = simm & ~3u;
         if (!(inst & 2))
           target += o.pc;
-        WriteNPC(target);
+        if (local_npc)
+        {
+          I32(target);
+          set(NPC);
+        }
+        else
+          WriteNPC(target);
       }
       else
       {
-        A(addr(&s_ppc->npc));
+        if (!local_npc)
+          A(addr(&s_ppc->npc));
         A(spr(is_ctr_target ? SPR_CTR : SPR_LR));
         ld32();
         I32(~3u);
         op(0x71);
-        st32();
+        if (local_npc)
+          set(NPC);
+        else
+          st32();
       }
       if (have)
         End();
@@ -3220,7 +3510,7 @@ public:
   void Chain()
   {
     get(CONT);
-    If();
+    IfL();
     get(T0);
     I32(2);
     op(0x76);
@@ -3232,7 +3522,7 @@ public:
     op(0x6A);
     ld32();
     tee(M0);
-    If();
+    IfL();
     get(M0);
     I32(offsetof(JitBlockData, effectiveAddress));
     op(0x6A);
@@ -3247,7 +3537,7 @@ public:
     ld32();
     op(0x46);
     op(0x71);
-    If();
+    IfL();
     get(M0);
     I32(offsetof(JitBlockData, normalEntry));
     op(0x6A);
@@ -3263,16 +3553,46 @@ public:
     End();
   }
 
+  bool npc_local = false;   // the current instruction left its next pc in NPC, not ppcState.npc
+  bool exit_const = false;  // the exit being generated always goes to exit_target
+  u32 exit_target = 0;
   // Block exit after op o; `depth` = number of open blocks/ifs between here and the loop.
   void Exit(const Op& o, const Block& blk, u32 depth)
   {
-    // Performance counters run only when the game enabled them.
+    const bool fast_exit = LOCAL_NPC;
+    const bool known = fast_exit && exit_const;  // the next pc is exit_target
     A(addr(&s_ppc->pc));
-    A(addr(&s_ppc->npc));
-    ld32();
+    if (known)
+      I32(exit_target);
+    else if (fast_exit && npc_local)
+      get(NPC);
+    else
+    {
+      A(addr(&s_ppc->npc));
+      ld32();
+    }
     tee(T0);
     st32();
-    SubDowncount(o.downcount);
+    if (known || (fast_exit && npc_local))
+    {
+      A(addr(&s_ppc->npc));
+      get(T0);
+      st32();
+    }
+    if (fast_exit)
+    {
+      const u32 a = addr(&s_ppc->downcount);
+      A(a);
+      A(a);
+      ld32();
+      I32(o.downcount);
+      op(0x6B);
+      tee(M0);
+      st32();
+    }
+    else
+      SubDowncount(o.downcount);
+    // Performance counters run only when the game enabled them.
     if (blk.perfmon)
     {
       I32(o.downcount);
@@ -3283,8 +3603,13 @@ public:
     // a block that jumps back to its own start keeps running while the time slice lasts
     // (a pending external or decrementer interrupt is only taken at the end of the time slice, in
     // CoreTiming::Advance, so it does not stop chaining, even when the game masks it)
-    A(addr(&s_ppc->downcount));
-    ld32();
+    if (fast_exit && !blk.perfmon)
+      get(M0);
+    else
+    {
+      A(addr(&s_ppc->downcount));
+      ld32();
+    }
     I32(0);
     op(0x4A);
     A(addr(&s_ppc->Exceptions));
@@ -3305,13 +3630,18 @@ public:
       Successors(o, succ, ns);
       for (int k = 0; k < ns; k++)
         for (const Member& m : region)
-          if (m.start == succ[k])
+          if (m.start == succ[k] && (!known || m.start == exit_target))
           {
-            get(T0);
-            I32(m.start);
-            op(0x46);
-            get(CONT);
-            op(0x71);
+            if (known)
+              get(CONT);
+            else
+            {
+              get(T0);
+              I32(m.start);
+              op(0x46);
+              get(CONT);
+              op(0x71);
+            }
             If();
             I32(m.idx);
             set(IDX);
@@ -3320,13 +3650,18 @@ public:
             End();
           }
     }
-    else
+    else if (!known || exit_target == blk.start)
     {
-      get(T0);
-      I32(blk.start);
-      op(0x46);
-      get(CONT);
-      op(0x71);
+      if (known)
+        get(CONT);
+      else
+      {
+        get(T0);
+        I32(blk.start);
+        op(0x46);
+        get(CONT);
+        op(0x71);
+      }
       if (lazy)
       {
         If();
@@ -3441,7 +3776,7 @@ public:
       std::memset(fdirty, 0, sizeof(fdirty));
       std::memset(cused, 0, sizeof(cused));
       std::memset(cdirty, 0, sizeof(cdirty));
-      c.b.clear();
+      ClearCode();
       loop_off = 0;
       BodyOps(*blocks[k]);
       MemberInfo& m = info[k];
@@ -3456,7 +3791,7 @@ public:
       std::memcpy(m.cd, cdirty, sizeof(cdirty));
     }
     pass2 = true;
-    c.b.clear();
+    ClearCode();
     Locals();
     cur_op = 0;
     I32(0);
@@ -3573,7 +3908,7 @@ public:
   void Locals()
   {
     // locals: 4 x i32, 2 x i64, 3 x f64, 3 x i32 (memory / chaining scratch), 33 x i32 (GPRs,
-    // CONT), 64 x f64 (FPRs), 8 x i64 (CR fields), 1 x i32 (region block index)
+    // CONT), 64 x f64 (FPRs), 8 x i64 (CR fields), 2 x i32 (region block index, next pc)
     c.uleb(8);
     c.uleb(4);
     c.byte(0x7F);
@@ -3589,12 +3924,12 @@ public:
     c.byte(0x7C);
     c.uleb(8);
     c.byte(0x7E);
-    c.uleb(1);
+    c.uleb(2);
     c.byte(0x7F);
   }
   void Body(const Block& blk)
   {
-    c.b.clear();
+    ClearCode();
     Locals();
     cur_op = 0;
     if (!lazy)
@@ -3618,7 +3953,7 @@ public:
   u32 loop_off = 0;  // extra nesting between the current block's code and the dispatch loop
   void RegionBody(const std::vector<const Block*>& blocks)
   {
-    c.b.clear();
+    ClearCode();
     Locals();
     cur_op = 0;
     Reload();
@@ -3683,11 +4018,16 @@ public:
     {
       const Op& o = blk.ops[i];
       cur_op = static_cast<int>(i);
+      cur_o = &o;
+      leg_exc = false;
+      npc_local = false;
+      const u32 opcd = o.inst >> 26;
       if (lazy && pass2)
         PreLoad();
       if (o.flags & F_BROKEN)
       {
-        WriteNPC(o.pc);
+        if (!LOCAL_NPC)
+          WriteNPC(o.pc);
       }
       else
       {
@@ -3698,7 +4038,7 @@ public:
           I32(1u << 13);
           op(0x71);
           op(0x45);
-          If();
+          IfU();
           A(addr(&s_ppc->Exceptions));
           A(addr(&s_ppc->Exceptions));
           ld32();
@@ -3719,15 +4059,24 @@ public:
         if (!ok_inline)
         {
           c.b.resize(mark);
+          while (!hints.empty() && hints.back().first >= mark)
+            hints.pop_back();
+          leg_exc = false;
           std::memcpy(dirty, sd, sizeof(sd));
           std::memcpy(fdirty, sfd, sizeof(sfd));
           std::memcpy(cdirty, scd, sizeof(scd));
+          npc_local = false;
           Fallback(o);
         }
         if (o.flags & F_IDLE)
         {
-          A(addr(&s_ppc->npc));
-          ld32();
+          if (npc_local)
+            get(NPC);
+          else
+          {
+            A(addr(&s_ppc->npc));
+            ld32();
+          }
           I32(blk.start);
           op(0x46);
           If();
@@ -3738,17 +4087,39 @@ public:
       if (o.flags & F_CONDEXIT)
       {
         // taken (npc moved away from the next instruction): leave the block here
-        A(addr(&s_ppc->npc));
-        ld32();
+        if (npc_local)
+          get(NPC);
+        else
+        {
+          A(addr(&s_ppc->npc));
+          ld32();
+        }
         I32(o.pc + 4);
         op(0x47);
         If();
+        // a translated bc can only have gone to its target
+        exit_const = npc_local && opcd == 16;
+        exit_target = static_cast<u32>(static_cast<s32>(static_cast<s16>(o.inst & 0xFFFC))) +
+                      ((o.inst & 2) ? 0 : o.pc);
         Exit(o, blk, 1);
+        exit_const = false;
         End();
       }
       if (o.flags & (F_END | F_BROKEN))
       {
+        if (o.flags & F_BROKEN)
+        {
+          exit_const = true;
+          exit_target = o.pc;
+        }
+        else if (npc_local && opcd == 18)
+        {
+          exit_const = true;
+          exit_target = (static_cast<u32>(static_cast<s32>(o.inst << 6) >> 6) & ~3u) +
+                        ((o.inst & 2) ? 0 : o.pc);
+        }
         Exit(o, blk, 0);
+        exit_const = false;
         break;
       }
     }
@@ -4208,6 +4579,7 @@ private:
     W code;
     code.uleb(batch.size());
     std::vector<std::vector<Block*>> regions(batch.size());
+    std::vector<std::vector<std::pair<u32, u8>>> all_hints;
     for (size_t bi = 0; bi < batch.size(); bi++)
     {
       Block* blk = batch[bi];
@@ -4229,6 +4601,7 @@ private:
       }
       code.uleb(gen.c.b.size());
       code.append(gen.c);
+      all_hints.push_back(gen.hints);
     }
 
     W m;
@@ -4279,7 +4652,8 @@ private:
                  {"w16", 1},    {"w32", 1},     {"checkexc", 3}, {"idle", 3},   {"perf", 4},
                  {"r64", 5},    {"w64", 6},     {"io_r16", 2},   {"io_r32", 2}, {"io_w16", 1},
                  {"io_w32", 1}, {"gpcheck", 3}, {"frsqrte", 7},  {"fres", 7},   {"dcbf", 0},
-                 {"mftb", 2}};
+                 {"mftb", 2},   {"sr8", 2},     {"sr16", 2},     {"sr32", 2},   {"sr64", 5},
+                 {"sw8", 1},    {"sw16", 1},    {"sw32", 1},     {"sw64", 6}};
       static_assert(std::size(fns) == FN_COUNT, "one import per FN_* helper");
       for (const auto& f : fns)
       {
@@ -4309,6 +4683,29 @@ private:
         ex.uleb(FN_COUNT + i);
       }
       m.section(7, ex);
+    }
+    if (BRANCH_HINTS)
+    {
+      W h;  // branch hints: per function, the offset of each hinted `if` and its direction
+      h.str("metadata.code.branch_hint");
+      size_t hinted = 0;
+      for (const auto& fh : all_hints)
+        hinted += fh.empty() ? 0 : 1;
+      h.uleb(hinted);
+      for (size_t i = 0; i < all_hints.size(); i++)
+      {
+        if (all_hints[i].empty())
+          continue;
+        h.uleb(FN_COUNT + i);
+        h.uleb(all_hints[i].size());
+        for (const auto& [offset, likely] : all_hints[i])
+        {
+          h.uleb(offset);
+          h.uleb(1);
+          h.byte(likely);
+        }
+      }
+      m.section(0, h);
     }
     m.section(10, code);
 
