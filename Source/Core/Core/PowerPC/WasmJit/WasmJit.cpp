@@ -3833,25 +3833,28 @@ public:
   {
     auto& core_timing = m_system.GetCoreTiming();
     const CPU::State* state_ptr = m_system.GetCPU().GetStatePtr();
+    std::chrono::steady_clock::time_point blocks_start{};
     while (*state_ptr == CPU::State::Running)
     {
+      // Two clock reads per slice: the blocks of one slice end where the events of the next begin.
       const auto slice_start = std::chrono::steady_clock::now();
+      if (blocks_start.time_since_epoch().count() != 0)
+        s_prof_blocks_us = s_prof_blocks_us + ProfMicros(slice_start - blocks_start);
       m_system.GetGPFifo().FastCheckGatherPipe();  // hand over what the batched writes left behind
       core_timing.Advance();
-      const auto events_end = std::chrono::steady_clock::now();
+      blocks_start = std::chrono::steady_clock::now();
+      s_prof_events_us = s_prof_events_us + ProfMicros(blocks_start - slice_start);
       if (!m_pending.empty() && (m_pending.size() >= BATCH_BLOCKS || ++m_waited >= BATCH_SLICES))
       {
         CompilePending();
+        const auto translate_end = std::chrono::steady_clock::now();
+        s_prof_translate_us = s_prof_translate_us + ProfMicros(translate_end - blocks_start);
+        blocks_start = translate_end;
       }
-      const auto translate_end = std::chrono::steady_clock::now();
       do
       {
         ExecuteOneBlock();
       } while (m_ppc_state.downcount > 0 && *state_ptr == CPU::State::Running);
-      s_prof_events_us = s_prof_events_us + ProfMicros(events_end - slice_start);
-      s_prof_translate_us = s_prof_translate_us + ProfMicros(translate_end - events_end);
-      s_prof_blocks_us =
-          s_prof_blocks_us + ProfMicros(std::chrono::steady_clock::now() - translate_end);
     }
   }
   void SingleStep() override
