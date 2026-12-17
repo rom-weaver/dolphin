@@ -237,13 +237,14 @@ static void Count(Core::System& system, std::chrono::steady_clock::time_point ru
     snprintf(gl_state, sizeof(gl_state), ", GL error 0x%04X", gl_error);
   emscripten_log(EM_LOG_CONSOLE | EM_LOG_INFO, "[dolphin-perf] game speed %.0f%% (%.1f of %.1f fields/s), "
          "%.1f retro_run/s at %.1f ms, GPU loop %.1f ms (%.1f ms working), out of time in %.0f%% of loops, "
-         "showed %.1f new and %.1f repeated frames/s, %s%s",
+         "showed %.1f new and %.1f repeated frames/s, %s%s, core %.10s",
          100.0 * speed, speed * target, target, s_runs / seconds,
          s_runs ? s_run_ms / s_runs : 0.0, s_gpu_loops ? s_gpu_ms / s_gpu_loops : 0.0,
          s_gpu_loops ? s_gpu_busy_ms / s_gpu_loops : 0.0,
          s_gpu_loops ? 100.0 * s_out_of_time / s_gpu_loops : 0.0,
          GLContextLR::s_new_frames / seconds, GLContextLR::s_repeated_frames / seconds,
-         emscripten_is_main_browser_thread() ? "page thread" : "frontend thread", gl_state);
+         emscripten_is_main_browser_thread() ? "page thread" : "frontend thread", gl_state,
+         Common::GetScmRevGitStr().c_str());
   GLContextLR::s_new_frames = GLContextLR::s_repeated_frames = 0;
   Reset(gpu_end);
 }

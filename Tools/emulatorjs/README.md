@@ -89,7 +89,8 @@ The core prints a `[dolphin-perf]` line to the browser console every 5 s: game s
 GPU loop's share and how much of it was work rather than waiting for the CPU thread, how often it ran out of
 time, how many new and repeated frames it handed to the frontend per second, and which thread runs it.
 It ends with `WebGL context lost` or `GL error 0x....` when that is the state at that moment, which
-tells why a picture stays black while the game runs. The line goes straight to the
+tells why a picture stays black while the game runs, and with the core's commit, which tells a cached
+old core from the current one. The line goes straight to the
 console, so it shows without EmulatorJS's debug mode.
 
 `perf-bench/` is a small GameCube program that loads the CPU (integer, memory and paired-single work) and the
