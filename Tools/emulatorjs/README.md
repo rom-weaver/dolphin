@@ -93,6 +93,12 @@ tells why a picture stays black while the game runs, and with the core's commit,
 old core from the current one. The line goes straight to the
 console, so it shows without EmulatorJS's debug mode.
 
+A second line, `[dolphin-perf] cpu thread per second: ...`, says where the emulated CPU's time went:
+milliseconds in the game's own code, in timed events (video, audio, disc) and in translating blocks,
+how many blocks the run loop entered and what share the interpreter ran, how often translated code
+called the interpreter or left the fast memory path, and which instructions it sent to the interpreter most.
+Time the CPU thread spends blocked inside a block, such as on a full FIFO, counts as game code.
+
 `perf-bench/` is a small GameCube program that loads the CPU (integer, memory and paired-single work) and the
 graphics pipe (3,000 triangles a frame) like a game. Build it with devkitPPC (`perf-bench/build.sh <out-dir>`,
 for example in the `devkitpro/devkitppc` container). The `EmulatorJS core speed` workflow
