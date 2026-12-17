@@ -723,8 +723,12 @@ bool retro_load_game(const struct retro_game_info* game)
   }
 #endif
 
+#ifndef __EMSCRIPTEN__
   /* disable throttling emulation to match GetTargetRefreshRate() */
   Core::SetIsThrottlerTempDisabled(true);
+#endif
+  // In the browser the frontend runs frames back to back, so Dolphin's own throttle holds the
+  // game at full speed. CheckForFastForwarding turns it off while the frontend fast-forwards.
   SConfig::GetInstance().bBootToPause = true;
 
 #ifdef IPHONEOS
