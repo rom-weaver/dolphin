@@ -620,10 +620,10 @@ async function readSaveFile(page) {
 }
 
 // True when EmulatorJS's IndexedDB copy of the save matches window.ejsSaveRam.
-// The write is asynchronous.
+// The write is asynchronous. The path is window.ejsSavePath, read while the core runs:
+// after EmulatorJS's exit handler, getSaveFilePath() returns '' in a PROXY_TO_PTHREAD build.
 function isSavePersisted(page) {
   return page.evaluate(async () => {
-    const manager = window.EJS_emulator.gameManager;
     const save = window.ejsSaveRam;
     const db = await new Promise((resolve, reject) => {
       const request = indexedDB.open('/data/saves');
@@ -631,7 +631,7 @@ function isSavePersisted(page) {
       request.onerror = () => reject(request.error);
     });
     const record = await new Promise((resolve) => {
-      const request = db.transaction('FILE_DATA', 'readonly').objectStore('FILE_DATA').get(manager.getSaveFilePath());
+      const request = db.transaction('FILE_DATA', 'readonly').objectStore('FILE_DATA').get(window.ejsSavePath);
       request.onsuccess = () => resolve(request.result);
     });
     db.close();
@@ -644,7 +644,10 @@ function isSavePersisted(page) {
 // Resolves once IndexedDB holds the core's current save RAM.
 async function waitForPersistedSave(page) {
   // getSaveFile rewrites the file and queues another persist, so call it once, not per poll.
-  await page.evaluate(() => { window.ejsSaveRam = window.EJS_emulator.gameManager.getSaveFile(); });
+  await page.evaluate(() => {
+    window.ejsSaveRam = window.EJS_emulator.gameManager.getSaveFile();
+    window.ejsSavePath = window.EJS_emulator.gameManager.getSaveFilePath();
+  });
   const deadline = Date.now() + SAVE_PERSIST_MS;
   while (Date.now() < deadline) {
     if (await isSavePersisted(page)) return true;
