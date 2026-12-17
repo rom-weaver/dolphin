@@ -11,9 +11,9 @@
 #include <algorithm>
 #include <deque>
 #include <mutex>
-#include <pthread.h>
 #ifdef __EMSCRIPTEN__
 #include <emscripten/threading.h>
+#include <pthread.h>
 #endif
 
 namespace Libretro
