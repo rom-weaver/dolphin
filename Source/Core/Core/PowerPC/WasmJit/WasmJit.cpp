@@ -24,6 +24,7 @@
 //  * Single-precision multiply does not pre-round its operand to 25 bits.
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
@@ -139,6 +140,20 @@ u32 s_gp_batch = 256;           // gather pipe bytes collected before the FIFO h
 constexpr bool FAST_RAM = true, FAST_PSQ = true, CACHE_CR = true, LAZY_REGS = true, REGIONS = true;
 // Counters for gcw_jit_stat(): the CPU thread writes, anything can read (shared memory).
 volatile u32 s_stat_jits, s_stat_modules, s_stat_blocks, s_stat_rejected;
+
+// Counters for gcw_jit_profile(): where the CPU thread's time goes. The CPU thread writes, the
+// speed readout reads and takes differences, so they only ever grow (and may wrap).
+volatile u32 s_prof_events_us, s_prof_translate_us, s_prof_blocks_us;
+volatile u32 s_prof_dispatches, s_prof_interpreted_blocks, s_prof_interp_calls, s_prof_slow_memory;
+// Interpreter calls from translated code, by primary opcode and 10-bit sub-opcode.
+constexpr u32 PROF_OPS = 64 * 1024;
+u32 s_prof_op_calls[PROF_OPS];
+u32 s_prof_op_inst[PROF_OPS];
+
+u32 ProfMicros(std::chrono::steady_clock::duration time)
+{
+  return static_cast<u32>(std::chrono::duration_cast<std::chrono::microseconds>(time).count());
+}
 }  // namespace
 
 // ---- helpers the generated WebAssembly imports (plain C names, kept alive for the page)
@@ -163,44 +178,113 @@ EMSCRIPTEN_KEEPALIVE u32 gcw_jit_stat(int which)
     return s_stat_rejected;
   }
 }
+// 0 microseconds in timed events (video, audio, disc), 1 microseconds translating blocks,
+// 2 microseconds running blocks, 3 blocks entered from the run loop, 4 of those run by the
+// interpreter, 5 interpreter calls from translated code, 6 memory accesses that left the fast path.
+EMSCRIPTEN_KEEPALIVE u32 gcw_jit_profile(int which)
+{
+  switch (which)
+  {
+  case 0:
+    return s_prof_events_us;
+  case 1:
+    return s_prof_translate_us;
+  case 2:
+    return s_prof_blocks_us;
+  case 3:
+    return s_prof_dispatches;
+  case 4:
+    return s_prof_interpreted_blocks;
+  case 5:
+    return s_prof_interp_calls;
+  default:
+    return s_prof_slow_memory;
+  }
+}
+// Writes the instructions translated code most often sent to the interpreter since the last call,
+// as "name share%" pairs, and starts the count again.
+EMSCRIPTEN_KEEPALIVE void gcw_jit_profile_top(char* out, u32 size)
+{
+  constexpr int TOP = 5;
+  u32 best[TOP] = {};
+  u64 total = 0;
+  for (u32 i = 0; i < PROF_OPS; i++)
+  {
+    const u32 calls = s_prof_op_calls[i];
+    if (!calls)
+      continue;
+    total += calls;
+    u32 candidate = i;
+    for (u32& slot : best)
+    {
+      if (s_prof_op_calls[candidate] > s_prof_op_calls[slot] || !s_prof_op_calls[slot])
+        std::swap(candidate, slot);
+    }
+  }
+  u32 used = 0;
+  if (size)
+    out[0] = 0;
+  for (const u32 slot : best)
+  {
+    if (!total || !s_prof_op_calls[slot] || used >= size)
+      break;
+    const GekkoOPInfo* info = PPCTables::GetOpInfo(UGeckoInstruction(s_prof_op_inst[slot]), 0);
+    used += snprintf(out + used, size - used, "%s%s %.0f%%", used ? ", " : "",
+                     info && info->opname ? info->opname : "?",
+                     100.0 * s_prof_op_calls[slot] / total);
+  }
+  std::memset(s_prof_op_calls, 0, sizeof(s_prof_op_calls));
+}
 EMSCRIPTEN_KEEPALIVE void gcw_j_interp(InterpFn fn, u32 inst)
 {
+  s_prof_interp_calls = s_prof_interp_calls + 1;
+  const u32 op = ((inst >> 26) << 10) | ((inst >> 1) & 0x3FF);
+  s_prof_op_calls[op]++;
+  s_prof_op_inst[op] = inst;
   fn(*s_interp, UGeckoInstruction(inst));
 }
 EMSCRIPTEN_KEEPALIVE u32 gcw_j_r8(u32 a)
 {
+  s_prof_slow_memory = s_prof_slow_memory + 1;
   const u32 v = s_mmu->Read<u8>(a);
   return v;
 }
 EMSCRIPTEN_KEEPALIVE u32 gcw_j_r16(u32 a)
 {
+  s_prof_slow_memory = s_prof_slow_memory + 1;
   const u32 v = s_mmu->Read<u16>(a);
   return v;
 }
 EMSCRIPTEN_KEEPALIVE u32 gcw_j_r32(u32 a)
 {
+  s_prof_slow_memory = s_prof_slow_memory + 1;
   const u32 v = s_mmu->Read<u32>(a);
   return v;
 }
 EMSCRIPTEN_KEEPALIVE u64 gcw_j_r64(u32 a)
 {
+  s_prof_slow_memory = s_prof_slow_memory + 1;
   const u64 v = s_mmu->Read<u64>(a);
   return v;
 }
 EMSCRIPTEN_KEEPALIVE void gcw_j_w8(u32 v, u32 a)
 {
+  s_prof_slow_memory = s_prof_slow_memory + 1;
   s_mmu->Write<u8>(v & 0xFF, a);
 }
 EMSCRIPTEN_KEEPALIVE void gcw_j_w16(u32 v, u32 a)
 {
+  s_prof_slow_memory = s_prof_slow_memory + 1;
   s_mmu->Write<u16>(v & 0xFFFF, a);
 }
 EMSCRIPTEN_KEEPALIVE void gcw_j_w32(u32 v, u32 a)
 {
+  s_prof_slow_memory = s_prof_slow_memory + 1;
   s_mmu->Write<u32>(v, a);
 }
 EMSCRIPTEN_KEEPALIVE void gcw_j_w64(u64 v, u32 a)
 {
+  s_prof_slow_memory = s_prof_slow_memory + 1;
   s_mmu->Write<u64>(v, a);
 }
 // hardware registers (0xCC00xxxx with the standard mapping) straight to Dolphin's MMIO handlers
@@ -3749,13 +3833,23 @@ public:
   {
     auto& core_timing = m_system.GetCoreTiming();
     const CPU::State* state_ptr = m_system.GetCPU().GetStatePtr();
+    std::chrono::steady_clock::time_point blocks_start{};
     while (*state_ptr == CPU::State::Running)
     {
+      // Two clock reads per slice: the blocks of one slice end where the events of the next begin.
+      const auto slice_start = std::chrono::steady_clock::now();
+      if (blocks_start.time_since_epoch().count() != 0)
+        s_prof_blocks_us = s_prof_blocks_us + ProfMicros(slice_start - blocks_start);
       m_system.GetGPFifo().FastCheckGatherPipe();  // hand over what the batched writes left behind
       core_timing.Advance();
+      blocks_start = std::chrono::steady_clock::now();
+      s_prof_events_us = s_prof_events_us + ProfMicros(blocks_start - slice_start);
       if (!m_pending.empty() && (m_pending.size() >= BATCH_BLOCKS || ++m_waited >= BATCH_SLICES))
       {
         CompilePending();
+        const auto translate_end = std::chrono::steady_clock::now();
+        s_prof_translate_us = s_prof_translate_us + ProfMicros(translate_end - blocks_start);
+        blocks_start = translate_end;
       }
       do
       {
@@ -3895,6 +3989,7 @@ private:
       Jit(m_ppc_state.pc);
       return;
     }
+    s_prof_dispatches = s_prof_dispatches + 1;
     Block* blk = reinterpret_cast<Block*>(const_cast<u8*>(entry));
     blk->fn(blk);
   }
@@ -3903,6 +3998,7 @@ private:
   static void RunInterpreted(Block* blk)
   {
     auto& ppc = *s_ppc;
+    s_prof_interpreted_blocks = s_prof_interpreted_blocks + 1;
     if (blk->state == 0 && ++blk->hits >= HOT_THRESHOLD)
       s_jit->Queue(blk);
     for (const Op* o = blk->ops;; ++o)

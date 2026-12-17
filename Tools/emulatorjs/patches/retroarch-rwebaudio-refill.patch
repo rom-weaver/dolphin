@@ -1,0 +1,22 @@
+After the queue runs empty, rwebaudio starts the next buffer half the configured latency ahead
+instead of 10 ms. With 10 ms nothing was in reserve, so after one late frame every slightly late
+frame that followed left a gap too, heard as static. Half the buffer is the level RetroArch's
+rate control aims for.
+
+diff --git a/emscripten/library_rwebaudio.js b/emscripten/library_rwebaudio.js
+index 32d4f71..c12a1c5 100644
+--- a/emscripten/library_rwebaudio.js
++++ b/emscripten/library_rwebaudio.js
+@@ -75,7 +75,11 @@ var LibraryRWebAudio = {
+ 
+       var currentTime = RWebAudioGetCurrentTime();
+       /* when empty, start rounded up to nearest 1 ms, add MIN_START_OFFSET_SEC */
+-      var startTime = RWA.endTime > currentTime ? RWA.endTime : Math.ceil(currentTime * 1000) / 1000 + RWA.MIN_START_OFFSET_SEC;
++      /* and refill to half the buffer, the level rate control aims for. Starting only */
++      /* MIN_START_OFFSET_SEC ahead left no reserve, so after one late frame every slightly late */
++      /* frame that followed left a gap too, heard as static. */
++      var refill = Math.max(RWA.MIN_START_OFFSET_SEC, RWA.latency / 2000);
++      var startTime = RWA.endTime > currentTime ? RWA.endTime : Math.ceil(currentTime * 1000) / 1000 + refill;
+       RWA.endTime = startTime + buffer.duration;
+       bufferSource.start(startTime + RWA.extraLatencySec);
+ 

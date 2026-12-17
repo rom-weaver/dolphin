@@ -7,6 +7,7 @@
 #include "DolphinLibretro/VideoContexts/ContextStatus.h"
 #include "DolphinLibretro/Video.h"
 #ifdef __EMSCRIPTEN__
+#include "VideoBackends/OGL/SamplerCache.h"
 #include "VideoBackends/OGL/OGLGfx.h"
 #include "VideoBackends/OGL/ProgramShaderCache.h"
 #endif
@@ -58,6 +59,9 @@ struct GLHandoffState
   GLboolean color_mask[4] = {GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE};
   GLint vertex_array = 0;
 };
+
+// Texture units the frontend may draw with: its frame, fonts and shader passes.
+constexpr u32 FRONTEND_TEXTURE_UNITS = 8;
 
 GLHandoffState s_frontend_state;
 GLHandoffState s_dolphin_state;
@@ -398,7 +402,21 @@ void GLContextLR::Swap()
   // RetroArch does not reset it. The scaled canvas draw would clip to that box, showing a zoomed
   // corner.
   glDisable(GL_SCISSOR_TEST);
+  // A sampler object overrides the filtering of whatever texture the frontend binds to that unit.
+  // RetroArch's font texture has no mipmaps, so under one of Dolphin's mipmapped samplers its text
+  // (the FPS display, messages) drew as black boxes. The frontend's own binds replace Dolphin's
+  // textures, so Dolphin must bind those again too.
+  for (u32 unit = 0; unit < FRONTEND_TEXTURE_UNITS; unit++)
+  {
+    glBindSampler(unit, 0);
+    OGL::g_sampler_cache->InvalidateBinding(unit);
+    OGL::GetOGLGfx()->InvalidateTextureBinding(unit);
+  }
+  // RetroArch binds the frame's texture to whichever unit is active and then samples unit 0. With
+  // another unit left active, it drew the frame from an empty unit 0: a black picture.
+  glActiveTexture(GL_TEXTURE0);
   CaptureGLHandoffState(&s_frontend_state, false);
+  (VideoCommon::g_is_duplicate_frame ? s_repeated_frames : s_new_frames)++;
 #endif
   Libretro::Video::video_cb(VideoCommon::g_is_duplicate_frame ? nullptr : RETRO_HW_FRAME_BUFFER_VALID,
         m_backbuffer_width, m_backbuffer_height, 0);

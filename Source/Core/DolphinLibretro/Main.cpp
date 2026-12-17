@@ -9,6 +9,7 @@
 #include <thread>
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
+#include <emscripten/html5.h>
 #include <emscripten/threading.h>
 #endif
 
@@ -25,6 +26,7 @@
 #include "Common/Thread.h"
 #include "Common/scmrev.h"
 #include "Common/Version.h"
+#include "Core/CoreTiming.h"
 #include "Core/ActionReplay.h"
 #include "Core/BootManager.h"
 #include "Core/Config/GraphicsSettings.h"
@@ -181,6 +183,12 @@ static bool s_boot_failed = false;
 static bool s_emu_thread_started = false;
 static std::chrono::steady_clock::time_point s_boot_deadline;
 
+// The WebAssembly JIT's profile counters (WasmJit.cpp).
+extern "C" {
+u32 gcw_jit_profile(int which);
+void gcw_jit_profile_top(char* out, u32 size);
+}
+
 // Speed readout: every few seconds one "[dolphin-perf]" line goes to the browser console. It says
 // how fast the game runs against full speed, how much of each retro_run the GPU loop takes, and how
 // often that loop ran out of time, so a slow game shows whether the CPU or the GPU side holds it.
@@ -225,13 +233,57 @@ static void Count(Core::System& system, std::chrono::steady_clock::time_point ru
   const double target = system.GetVideoInterface().GetTargetRefreshRate();
   // emscripten_log goes straight to the browser console. EmulatorJS forwards printf output only in
   // its debug mode, so this line shows in a normal page too.
+  // A picture that stays black while the game runs is a lost WebGL context, a GL error, or a game
+  // that hands over no new frames; these three tell which.
+  const EMSCRIPTEN_WEBGL_CONTEXT_HANDLE context = emscripten_webgl_get_current_context();
+  const bool context_lost = context && emscripten_is_webgl_context_lost(context);
+  char gl_state[32] = "";
+  if (context_lost)
+    snprintf(gl_state, sizeof(gl_state), ", WebGL context lost");
+  else if (const GLenum gl_error = context ? glGetError() : GL_NO_ERROR; gl_error != GL_NO_ERROR)
+    snprintf(gl_state, sizeof(gl_state), ", GL error 0x%04X", gl_error);
   emscripten_log(EM_LOG_CONSOLE | EM_LOG_INFO, "[dolphin-perf] game speed %.0f%% (%.1f of %.1f fields/s), "
-         "%.1f retro_run/s at %.1f ms, GPU loop %.1f ms (%.1f ms working), out of time in %.0f%% of loops, %s",
+         "%.1f retro_run/s at %.1f ms, GPU loop %.1f ms (%.1f ms working), out of time in %.0f%% of loops, "
+         "showed %.1f new and %.1f repeated frames/s, %s%s, core %.10s",
          100.0 * speed, speed * target, target, s_runs / seconds,
          s_runs ? s_run_ms / s_runs : 0.0, s_gpu_loops ? s_gpu_ms / s_gpu_loops : 0.0,
          s_gpu_loops ? s_gpu_busy_ms / s_gpu_loops : 0.0,
          s_gpu_loops ? 100.0 * s_out_of_time / s_gpu_loops : 0.0,
-         emscripten_is_main_browser_thread() ? "page thread" : "frontend thread");
+         GLContextLR::s_new_frames / seconds, GLContextLR::s_repeated_frames / seconds,
+         emscripten_is_main_browser_thread() ? "page thread" : "frontend thread", gl_state,
+         Common::GetScmRevGitStr().c_str());
+  GLContextLR::s_new_frames = GLContextLR::s_repeated_frames = 0;
+  // Where the emulated CPU's time went, for a game that leaves little of each field's time spare.
+  // "Blocks" is the game's own code; the interpreter and slow memory figures say how much of it
+  // left the translated fast paths.
+  static u32 s_profile_last[7];
+  double profile[7];
+  for (int i = 0; i < 7; i++)
+  {
+    const u32 now_value = gcw_jit_profile(i);
+    profile[i] = static_cast<double>(static_cast<u32>(now_value - s_profile_last[i])) / seconds;
+    s_profile_last[i] = now_value;
+  }
+  // Emulated CPU cycles: those the game's code ran, and those skipped while it sat idle.
+  static u64 s_ticks_last, s_idle_last;
+  const u64 ticks_now = system.GetCoreTiming().GetTicks();
+  const u64 idle_now = system.GetCoreTiming().GetIdleTicks();
+  const double cycles_run =
+      static_cast<double>((ticks_now - s_ticks_last) - (idle_now - s_idle_last)) / seconds / 1e6;
+  const double cycles_idle = static_cast<double>(idle_now - s_idle_last) / seconds / 1e6;
+  s_ticks_last = ticks_now;
+  s_idle_last = idle_now;
+  char top_interpreted[160];
+  gcw_jit_profile_top(top_interpreted, sizeof(top_interpreted));
+  emscripten_log(EM_LOG_CONSOLE | EM_LOG_INFO, "[dolphin-perf] cpu thread per second: %.0f ms in game code for %.0fM cycles "
+         "(%.0fM more skipped as idle), "
+         "%.0f ms in timed events, %.0f ms translating; %.0fk blocks entered, %.0f%% of them "
+         "interpreted; %.0fk interpreter calls and %.0fk slow memory accesses from translated code; "
+         "most interpreted: %s",
+         profile[2] / 1000.0, cycles_run, cycles_idle, profile[0] / 1000.0, profile[1] / 1000.0,
+         profile[3] / 1000.0,
+         profile[3] > 0.0 ? 100.0 * profile[4] / profile[3] : 0.0, profile[5] / 1000.0,
+         profile[6] / 1000.0, top_interpreted[0] ? top_interpreted : "none");
   Reset(gpu_end);
 }
 }  // namespace PerfReadout

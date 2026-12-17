@@ -87,8 +87,18 @@ the page thread only handles input, audio and EmulatorJS's own UI. A slow frame 
 The core prints a `[dolphin-perf]` line to the browser console every 5 s: game speed against full speed
 (emulated time against real time, and the video fields per second that makes), `retro_run` calls per second and their length, the
 GPU loop's share and how much of it was work rather than waiting for the CPU thread, how often it ran out of
-time, and which thread runs it. The line goes straight to the
+time, how many new and repeated frames it handed to the frontend per second, and which thread runs it.
+It ends with `WebGL context lost` or `GL error 0x....` when that is the state at that moment, which
+tells why a picture stays black while the game runs, and with the core's commit, which tells a cached
+old core from the current one. The line goes straight to the
 console, so it shows without EmulatorJS's debug mode.
+
+A second line, `[dolphin-perf] cpu thread per second: ...`, says where the emulated CPU's time went:
+milliseconds in the game's own code and the emulated CPU cycles that bought (with the cycles skipped as idle),
+milliseconds in timed events (video, audio, disc) and in translating blocks,
+how many blocks the run loop entered and what share the interpreter ran, how often translated code
+called the interpreter or left the fast memory path, and which instructions it sent to the interpreter most.
+Time the CPU thread spends blocked inside a block, such as on a full FIFO, counts as game code.
 
 `perf-bench/` is a small GameCube program that loads the CPU (integer, memory and paired-single work) and the
 graphics pipe (3,000 triangles a frame) like a game. Build it with devkitPPC (`perf-bench/build.sh <out-dir>`,
