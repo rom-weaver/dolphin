@@ -355,8 +355,13 @@ std::unique_ptr<StreamBuffer> StreamBuffer::Create(u32 type, u32 size)
   // without basevertex support, only streaming methods whith uploads everything to zero works fine:
   if (!g_ogl_config.bSupportsGLBaseVertex)
   {
+    // In a browser, glBufferSubData overwrites data that draws still queued in the GPU process
+    // read, and a real GPU driver stalls on that for every draw. glBufferData gives the buffer new
+    // storage, so nothing waits.
+#ifndef __EMSCRIPTEN__
     if (!DriverDetails::HasBug(DriverDetails::BUG_BROKEN_BUFFER_STREAM))
       return std::make_unique<BufferSubData>(type, size);
+#endif
 
     // BufferData is by far the worst way, only use it if needed
     return std::make_unique<BufferData>(type, size);
