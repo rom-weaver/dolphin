@@ -64,9 +64,17 @@ the page thread only handles input, audio and EmulatorJS's own UI. A slow frame 
 - `patches/retroarch-worker-thread.patch` starts the program thread from `main()` with the canvas
   transferred as an `OffscreenCanvas`. Chrome needs the page thread free while a worker creates its WebGL
   context, so the thread starts at `postRun` (before EmulatorJS's first export calls) and creates the
-  context once, keeping it for the page's lifetime.
+  context once, keeping it for the page's lifetime. When Chrome composites without a GPU, a worker's
+  first presented frame needs the page thread too, so the thread also draws once and then waits for
+  `callMain` on its event loop, which lets that frame out before the first export call.
+  EmulatorJS gets the module only after that first frame, so a page that already has the game can't call an
+  export first.
 - EmulatorJS calls exports such as `get_core_options` synchronously. `proxy-exports.js` points them at
-  `ejs_proxy_*` wrappers that run the call on the program thread between frames and wait for it.
+  `ejs_proxy_*` wrappers that run the call on the program thread between frames. Calls that return nothing
+  (such as `setVariable`) do not wait. Calls that return a value wait up to 20 s before the first frame, 5 s
+  for save states and save files and 250 ms otherwise, then use the last answer and log a warning, so a
+  stalled program thread can't freeze the page. The program thread's loop uses its own `setImmediate`,
+  so it never needs the page thread to keep running.
 - Frames run back to back: the program thread does not wait for the page's `requestAnimationFrame`.
   Dolphin's emulation speed defaults to 100% in the browser, so the core paces itself, and the emulated CPU
   is paused between `retro_run` calls, so any wait there was lost game time (about a quarter of the speed

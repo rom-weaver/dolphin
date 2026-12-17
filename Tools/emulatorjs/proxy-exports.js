@@ -24,7 +24,8 @@ if (typeof setImmediate === "undefined" && typeof WorkerGlobalScope !== "undefin
 }
 // A page that already has the game (a local file) can reach callMain before the RetroArch thread has made
 // the context. Its export calls then block the page thread while the context waits for it, and the
-// page locks up. So EmulatorJS gets the module only once the thread says the context exists.
+// page locks up. So EmulatorJS gets the module only once the thread has made the context and
+// presented its first frame.
 // readyPromiseResolve is Emscripten's: it hands the module to the page's `await`.
 let ejsReadyModule = null;
 let ejsProgramThreadReady = false;
