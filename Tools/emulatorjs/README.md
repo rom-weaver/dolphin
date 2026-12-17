@@ -64,7 +64,9 @@ the page thread only handles input, audio and EmulatorJS's own UI. A slow frame 
 - `patches/retroarch-worker-thread.patch` starts the program thread from `main()` with the canvas
   transferred as an `OffscreenCanvas`. Chrome needs the page thread free while a worker creates its WebGL
   context, so the thread starts at `postRun` (before EmulatorJS's first export calls) and creates the
-  context once, keeping it for the page's lifetime.
+  context once, keeping it for the page's lifetime. When Chrome composites without a GPU, a worker's
+  first presented frame needs the page thread too, so the thread also draws once and then waits for
+  `callMain` on its event loop, which lets that frame out before the first export call.
 - EmulatorJS calls exports such as `get_core_options` synchronously. `proxy-exports.js` points them at
   `ejs_proxy_*` wrappers that run the call on the program thread between frames and wait for it.
 - Frames run back to back: the program thread does not wait for the page's `requestAnimationFrame`.
