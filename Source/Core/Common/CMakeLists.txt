@@ -234,6 +234,7 @@ endif()
 if(LIBRETRO AND NINTENDO_SWITCH2)
 elseif(EMSCRIPTEN)
   target_sources(common PRIVATE
+    ClockEmscripten.cpp
     Logging/ConsoleListenerNix.cpp
     MemArenaEmscripten.cpp
   )
