@@ -389,6 +389,19 @@ bool CPUManager::PauseAndLock()
 
   while (m_state_cpu_thread_active)
   {
+#ifdef __LIBRETRO__
+    // The libretro frontend thread is also the GPU thread, and the CPU thread may be waiting on it.
+    if (Core::IsGPUThread())
+    {
+      state_lock.unlock();
+      AsyncRequests::GetInstance()->PullEvents();
+      m_system.GetFifo().ReleaseSyncGPUWait();
+      state_lock.lock();
+      m_state_cpu_idle_cvar.wait_for(state_lock, std::chrono::milliseconds(1),
+                                     [this] { return !m_state_cpu_thread_active; });
+      continue;
+    }
+#endif
     m_state_cpu_idle_cvar.wait(state_lock);
   }
 
