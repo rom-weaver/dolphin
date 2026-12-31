@@ -322,7 +322,7 @@ void JitInterface::CompileExceptionCheck(ExceptionType type)
   if (!m_jit)
     return;
 
-  Common::LazyMemoryRegionBitSet* exception_addresses = nullptr;
+  decltype(m_jit->js.fifoWriteAddresses)* exception_addresses = nullptr;
 
   switch (type)
   {

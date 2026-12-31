@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <iosfwd>
 #include <string_view>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -82,6 +83,29 @@ protected:
 
   static constexpr size_t INSTRUCTION_BIT_SET_SIZE = (1ULL << 32) / sizeof(UGeckoInstruction);
 
+#ifdef __EMSCRIPTEN__
+  // WebAssembly has no lazy pages: each flat LazyMemoryRegionBitSet of this size would commit
+  // 128 MiB of the heap. Very few bits are ever set, so store only those.
+  class InstructionBitSet
+  {
+  public:
+    explicit InstructionBitSet(size_t) {}
+    bool IsValid() const { return true; }
+    void Clear() { m_bits.clear(); }
+    bool TestBit(size_t bit) const { return m_bits.contains(bit); }
+    void SetBit(size_t bit) { m_bits.insert(bit); }
+    void ClearBits(size_t start, size_t end)
+    {
+      std::erase_if(m_bits, [=](size_t bit) { return bit >= start && bit < end; });
+    }
+
+  private:
+    std::unordered_set<size_t> m_bits;
+  };
+#else
+  using InstructionBitSet = Common::LazyMemoryRegionBitSet;
+#endif
+
   struct JitOptions
   {
     bool enableBlocklink;
@@ -130,9 +154,9 @@ protected:
 
     JitBlock* curBlock;
 
-    Common::LazyMemoryRegionBitSet fifoWriteAddresses{INSTRUCTION_BIT_SET_SIZE};
-    Common::LazyMemoryRegionBitSet pairedQuantizeAddresses{INSTRUCTION_BIT_SET_SIZE};
-    Common::LazyMemoryRegionBitSet noSpeculativeConstantsAddresses{INSTRUCTION_BIT_SET_SIZE};
+    InstructionBitSet fifoWriteAddresses{INSTRUCTION_BIT_SET_SIZE};
+    InstructionBitSet pairedQuantizeAddresses{INSTRUCTION_BIT_SET_SIZE};
+    InstructionBitSet noSpeculativeConstantsAddresses{INSTRUCTION_BIT_SET_SIZE};
   };
 
   PPCAnalyst::CodeBlock code_block;
