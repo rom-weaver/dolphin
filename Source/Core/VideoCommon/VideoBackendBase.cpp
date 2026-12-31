@@ -38,6 +38,9 @@
 #ifdef HAS_VULKAN
 #include "VideoBackends/Vulkan/VideoBackend.h"
 #endif
+#ifdef HAVE_DEKO3D
+#include "VideoBackends/Deko3D/VideoBackend.h"
+#endif
 #if defined(__APPLE__) && !defined(__LIBRETRO__)
 #include "VideoBackends/Metal/VideoBackend.h"
 #endif
@@ -211,16 +214,19 @@ const std::vector<std::unique_ptr<VideoBackendBase>>& VideoBackendBase::GetAvail
     backends.push_back(std::make_unique<DX11::VideoBackend>());
     backends.push_back(std::make_unique<DX12::VideoBackend>());
 #endif
-#ifdef HAS_OPENGL
-    backends.push_back(std::make_unique<OGL::VideoBackend>());
-#endif
 #ifdef HAS_VULKAN
-#ifdef __APPLE__
-    // Emplace the Vulkan backend at the beginning so it takes precedence over OpenGL.
-    // On macOS, we prefer Vulkan over OpenGL due to OpenGL support being deprecated by Apple.
-    backends.emplace(backends.begin(), std::make_unique<Vulkan::VideoBackend>());
-#else
     backends.push_back(std::make_unique<Vulkan::VideoBackend>());
+#endif
+#ifdef HAVE_DEKO3D
+    backends.push_back(std::make_unique<Deko3D::VideoBackend>());
+#endif
+#ifdef HAS_OPENGL
+#ifdef ANDROID
+    // Emplace the OpenGL backend at the beginning so it takes precedence over Vulkan.
+    // On Android, we prefer OpenGL over Vulkan due to OpenGL supporting more features.
+    backends.emplace(backends.begin(), std::make_unique<OGL::VideoBackend>());
+#else
+    backends.push_back(std::make_unique<OGL::VideoBackend>());
 #endif
 #endif
 #if defined(__APPLE__) && !defined(__LIBRETRO__)

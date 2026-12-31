@@ -6,7 +6,6 @@
 #include <array>
 #include <cstddef>
 #include <iosfwd>
-#include <map>
 #include <string_view>
 #include <unordered_set>
 #include <utility>
@@ -15,11 +14,13 @@
 #include "Common/BitSet.h"
 #include "Common/CommonTypes.h"
 #include "Common/Config/ConfigInfo.h"
+#include "Common/LazyMemoryRegionBitSet.h"
 #include "Common/x64Emitter.h"
 #include "Core/CPUThreadConfigCallback.h"
 #include "Core/ConfigManager.h"
 #include "Core/MachineContext.h"
 #include "Core/PowerPC/CPUCoreBase.h"
+#include "Core/PowerPC/Gekko.h"
 #include "Core/PowerPC/JitCommon/JitAsmCommon.h"
 #include "Core/PowerPC/JitCommon/JitCache.h"
 #include "Core/PowerPC/PPCAnalyst.h"
@@ -80,6 +81,31 @@ protected:
   static constexpr size_t GUARD_SIZE = 64 * 1024;
   static constexpr size_t GUARD_OFFSET = SAFE_STACK_SIZE - GUARD_SIZE;
 
+  static constexpr size_t INSTRUCTION_BIT_SET_SIZE = (1ULL << 32) / sizeof(UGeckoInstruction);
+
+#ifdef __EMSCRIPTEN__
+  // WebAssembly has no lazy pages: each flat LazyMemoryRegionBitSet of this size would commit
+  // 128 MiB of the heap. Very few bits are ever set, so store only those.
+  class InstructionBitSet
+  {
+  public:
+    explicit InstructionBitSet(size_t) {}
+    bool IsValid() const { return true; }
+    void Clear() { m_bits.clear(); }
+    bool TestBit(size_t bit) const { return m_bits.contains(bit); }
+    void SetBit(size_t bit) { m_bits.insert(bit); }
+    void ClearBits(size_t start, size_t end)
+    {
+      std::erase_if(m_bits, [=](size_t bit) { return bit >= start && bit < end; });
+    }
+
+  private:
+    std::unordered_set<size_t> m_bits;
+  };
+#else
+  using InstructionBitSet = Common::LazyMemoryRegionBitSet;
+#endif
+
   struct JitOptions
   {
     bool enableBlocklink;
@@ -99,8 +125,8 @@ protected:
     u32 downcountAmount;
     u32 numLoadStoreInst;
     u32 numFloatingPointInst;
-    // If this is set, we need to generate an exception handler for the fastmem load.
-    u8* fastmemLoadStore;
+    // If this is true, we need to generate an exception handler for the fastmem load.
+    bool fastmemLoadStore;
     // If this is set, a load or store already prepared a jump to the exception handler for us,
     // so just fixup that branch instead of testing for a DSI again.
     bool fixupExceptionHandler;
@@ -128,9 +154,9 @@ protected:
 
     JitBlock* curBlock;
 
-    std::unordered_set<u32> fifoWriteAddresses;
-    std::unordered_set<u32> pairedQuantizeAddresses;
-    std::unordered_set<u32> noSpeculativeConstantsAddresses;
+    InstructionBitSet fifoWriteAddresses{INSTRUCTION_BIT_SET_SIZE};
+    InstructionBitSet pairedQuantizeAddresses{INSTRUCTION_BIT_SET_SIZE};
+    InstructionBitSet noSpeculativeConstantsAddresses{INSTRUCTION_BIT_SET_SIZE};
   };
 
   PPCAnalyst::CodeBlock code_block;
@@ -169,6 +195,8 @@ protected:
   u8* m_stack_guard = nullptr;
 
   static const std::array<std::pair<bool JitBase::*, const Config::Info<bool>*>, 25> JIT_SETTINGS;
+
+  [[nodiscard]] bool CheckValidity() const;
 
   bool DoesConfigNeedRefresh() const;
   void RefreshConfig();

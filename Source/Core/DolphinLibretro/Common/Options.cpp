@@ -2061,6 +2061,10 @@ static struct retro_core_option_v2_definition option_defs[] = {
 void Init()
 {
   SetVariables();
+}
+
+void InitCache()
+{
   RegisterCache();
   CheckForUpdatedVariables();
 }

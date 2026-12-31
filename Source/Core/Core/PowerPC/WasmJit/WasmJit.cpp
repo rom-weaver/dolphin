@@ -4150,15 +4150,19 @@ public:
     s_jit = nullptr;
   }
 
-  void Init() override
+  bool Init() override
   {
+    if (!CheckValidity())
+      return false;
+
     RefreshConfig();
     jo.enableBlocklink = false;
     // bigger blocks: follow unconditional branches / calls (and their returns) and continue past
     // conditional branches, as Dolphin's own JITs do (no instruction reordering options)
     analyzer.SetOption(PPCAnalyst::PPCAnalyzer::OPTION_BRANCH_FOLLOW);
     analyzer.SetOption(PPCAnalyst::PPCAnalyzer::OPTION_CONDITIONAL_CONTINUE);
-    m_block_cache.Init();
+    if (!m_block_cache.Init())
+      return false;
     s_stat_jits = s_stat_jits + 1;
     code_block.m_stats = &js.st;
     code_block.m_gpa = &js.gpa;
@@ -4186,6 +4190,7 @@ public:
     NOTICE_LOG_FMT(DYNA_REC, "WasmJit: tail calls {}, block chaining {}",
                    tail_calls ? "supported" : "unsupported", s_chain ? "on" : "off");
     m_reset_table = true;
+    return true;
   }
   void Shutdown() override
   {
@@ -4443,17 +4448,6 @@ private:
     return opcd == 16 || (opcd == 19 && (inst.SUBOP10 == 16 || inst.SUBOP10 == 528));
   }
 
-  // The analyser follows an unconditional b/bc by continuing at its target: the next op sits there.
-  bool IsFollowedBranch(u32 i) const
-  {
-    const PPCAnalyst::CodeOp& op = m_code_buffer[i];
-    const bool is_unconditional =
-        op.inst.OPCD == 18 || (op.inst.OPCD == 16 && (op.inst.BO & BO_DONT_DECREMENT_FLAG) &&
-                               (op.inst.BO & BO_DONT_CHECK_CONDITION));
-    return is_unconditional && i + 1 < code_block.m_num_instructions &&
-           m_code_buffer[i + 1].address == op.branchTo;
-  }
-
   Block* Build(u32 em_address, JitBlock* b, u32 next_pc)
   {
     js.blockStart = em_address;
@@ -4472,7 +4466,7 @@ private:
     for (u32 i = 1; i < code_block.m_num_instructions && !cut_at; i++)
     {
       const PPCAnalyst::CodeOp& br = m_code_buffer[i];
-      if (br.inst.OPCD != 16 || IsFollowedBranch(i))
+      if (br.inst.OPCD != 16 || br.branchAction == PPCAnalyst::BranchAction::Follow)
         continue;
       const u32 to = br.branchTo;
       if (to == em_address || to >= br.address || br.address - to > 6 * 4)
@@ -4540,13 +4534,13 @@ private:
           (!op.canEndBlock && ShouldHandleFPExceptionForInstruction(&op)))
         o.flags |= F_CHECK_EXC;
       const bool last = i + 1 == code_block.m_num_instructions;
-      if (IsFollowedBranch(i))
+      if (op.branchAction == PPCAnalyst::BranchAction::Follow)
         o.flags |= F_FOLLOW;  // the next op is the branch target
       else if (op.canEndBlock && !last && IsConditionalBranch(op.inst))
         o.flags |= F_WRITE_PC | F_CONDEXIT;
       else if (op.canEndBlock)
         o.flags |= F_WRITE_PC | F_END;
-      if (op.branchIsIdleLoop)
+      if (op.branchAction == PPCAnalyst::BranchAction::IdleLoop)
         o.flags |= F_IDLE;
       ops.push_back(o);
       if (o.flags & F_END)
