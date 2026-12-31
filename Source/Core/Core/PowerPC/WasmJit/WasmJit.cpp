@@ -2166,7 +2166,8 @@ public:
     Fallback(o);
     End();
   }
-  // dcbst / dcbi on plain RAM with the data cache not emulated only invalidate translated code
+  // dcbst / dcbi on plain RAM with the data cache not emulated do nothing. Other addresses, and
+  // dcbi in user mode, go to the interpreter for its exceptions.
   void CacheNop(const Op& o, bool privileged)
   {
     EA_X(o.inst);
@@ -2182,9 +2183,6 @@ public:
     }  // MSR.PR
     If();
     Fallback(o);
-    Else();
-    get(T0);
-    call(FN_DCBF);  // same as the interpreter: invalidate the translated code
     End();
   }
 
