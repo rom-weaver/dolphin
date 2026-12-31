@@ -77,6 +77,8 @@ public:
   void ResetVideoBuffer();
 #ifdef __LIBRETRO__
   void StopGpuLoop();
+  // Ends the CPU thread's wait for the GPU loop (Sync GPU), so it can be paused between loops.
+  void ReleaseSyncGPUWait() { m_sync_wakeup_event.Set(); }
 #endif
 #ifdef __EMSCRIPTEN__
   // Whether the last RunGpuLoop() gave up because its time budget ran out (for the speed readout).

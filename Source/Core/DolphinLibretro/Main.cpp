@@ -481,6 +481,54 @@ static void ExposeMemoryMaps(Core::System& system)
   Libretro::environ_cb(RETRO_ENVIRONMENT_SET_MEMORY_MAPS, &mmap);
 }
 
+namespace
+{
+// On destruction, the frontend gets the GL state of the last Swap for its redraws between calls.
+class FrontendGLState final
+{
+public:
+  FrontendGLState() { GLContextLR::FromFrontend(); }
+  ~FrontendGLState() { GLContextLR::ToFrontend(); }
+};
+}  // namespace
+
+// Whether a state can be saved or loaded. Pausing the core waits for the GPU loop, which first runs in
+// the retro_run() call that sets g_emuthread_launched.
+static bool CanDoState(Core::System& system)
+{
+  return Core::IsRunning(system) && Libretro::g_emuthread_launched;
+}
+
+// Runs State::DoState on the calling frontend thread, which has the GL context, with the CPU
+// thread paused.
+static void DoStateWithCPUPaused(Core::System& system, PointerWrap& p)
+{
+  const FrontendGLState frontend_gl_state;
+  const bool is_dual_core = system.IsDualCoreMode();
+  // Makes the pause serve the video requests that the CPU thread waits on.
+  if (is_dual_core)
+    Core::DeclareAsGPUThread();
+
+  {
+    const Core::CPUThreadGuard guard(system);
+    AsyncRequests* ar = AsyncRequests::GetInstance();
+    if (is_dual_core)
+    {
+      // Requests raised before the pause run first, as they would on a separate GPU thread.
+      ar->PullEvents();
+      // No GPU loop runs now, so DoState's video requests must run inline. The CPU thread MUST
+      // stay paused until this is off again: it has no GL context.
+      ar->SetPassthrough(true);
+    }
+    State::DoState(system, p);
+    if (is_dual_core)
+      ar->SetPassthrough(false);
+  }
+
+  if (is_dual_core)
+    Core::UndeclareAsGPUThread();
+}
+
 void retro_run(void)
 {
   if (s_boot_failed)
@@ -489,13 +537,7 @@ void retro_run(void)
   const auto run_start = std::chrono::steady_clock::now();
 #endif
 
-  // On return, the frontend gets the GL state of the last Swap for its redraws between calls.
-  class FrontendGLState final
-  {
-  public:
-    FrontendGLState() { GLContextLR::FromFrontend(); }
-    ~FrontendGLState() { GLContextLR::ToFrontend(); }
-  } frontend_gl_state;
+  const FrontendGLState frontend_gl_state;
 
   Libretro::Input::InitSensors();
   Libretro::Options::CheckForUpdatedVariables();
@@ -817,21 +859,11 @@ size_t retro_serialize_size(void)
   size_t size = 0;
 
   Core::System& system = Core::System::GetInstance();
-  if (!Core::IsRunning(system))
+  if (!CanDoState(system))
     return 0;
 
-  AsyncRequests* ar = AsyncRequests::GetInstance();
-
-  if (system.IsDualCoreMode())
-    ar->SetPassthrough(true);
-
-  Core::RunOnCPUThread(Core::System::GetInstance(), [&] {
-    PointerWrap p((u8**)&size, sizeof(size_t), PointerWrap::Mode::Measure);
-    State::DoState(Core::System::GetInstance(), p);
-    }, true);  // wait = true
-
-  if (system.IsDualCoreMode())
-    ar->SetPassthrough(false);
+  PointerWrap p((u8**)&size, sizeof(size_t), PointerWrap::Mode::Measure);
+  DoStateWithCPUPaused(system, p);
 
   constexpr size_t SERIALIZE_HEADROOM = 64 * 1024 * 1024;
   Libretro::g_serialize_size = std::max(Libretro::g_serialize_size, size + SERIALIZE_HEADROOM);
@@ -841,30 +873,12 @@ size_t retro_serialize_size(void)
 bool retro_serialize(void* data, size_t size)
 {
   Core::System& system = Core::System::GetInstance();
-  if (!Core::IsRunning(system))
+  if (!CanDoState(system))
     return false;
 
-  AsyncRequests* ar = AsyncRequests::GetInstance();
-
-  if (system.IsDualCoreMode())
-    ar->SetPassthrough(true);
-
-  const bool was_cpu = Core::IsCPUThread();
-  if (!was_cpu)
-    Core::DeclareAsCPUThread();
-
-  bool fits = false;
-  Core::RunOnCPUThread(Core::System::GetInstance(), [&] {
-    PointerWrap p((u8**)&data, size, PointerWrap::Mode::Write);
-    State::DoState(Core::System::GetInstance(), p);
-    fits = p.IsWriteMode();
-  }, true);
-
-  if (!was_cpu)
-    Core::UndeclareAsCPUThread();
-
-  if (system.IsDualCoreMode())
-    ar->SetPassthrough(false);
+  PointerWrap p((u8**)&data, size, PointerWrap::Mode::Write);
+  DoStateWithCPUPaused(system, p);
+  const bool fits = p.IsWriteMode();
 
   if (!fits)
     ERROR_LOG_FMT(CORE, "Savestate doesn't fit in {} bytes", size);
@@ -874,30 +888,12 @@ bool retro_serialize(void* data, size_t size)
 bool retro_unserialize(const void* data, size_t size)
 {
   Core::System& system = Core::System::GetInstance();
-  if (!Core::IsRunning(system))
+  if (!CanDoState(system))
     return false;
 
-  AsyncRequests* ar = AsyncRequests::GetInstance();
-
-  if (system.IsDualCoreMode())
-    ar->SetPassthrough(true);
-
-  const bool was_cpu = Core::IsCPUThread();
-  if (!was_cpu)
-    Core::DeclareAsCPUThread();
-
-  bool complete = false;
-  Core::RunOnCPUThread(Core::System::GetInstance(), [&] {
-    PointerWrap p((u8**)&data, size, PointerWrap::Mode::Read);
-    State::DoState(Core::System::GetInstance(), p);
-    complete = p.IsReadMode();
-  }, true);
-
-  if (!was_cpu)
-    Core::UndeclareAsCPUThread();
-
-  if (system.IsDualCoreMode())
-    ar->SetPassthrough(false);
+  PointerWrap p((u8**)&data, size, PointerWrap::Mode::Read);
+  DoStateWithCPUPaused(system, p);
+  const bool complete = p.IsReadMode();
 
   if (!complete)
     ERROR_LOG_FMT(CORE, "Savestate is incomplete or from another version");

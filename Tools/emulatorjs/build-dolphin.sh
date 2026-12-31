@@ -18,12 +18,14 @@ archive=$build_dir/dolphin_libretro_emscripten.a
 # idbfs-keep-saves.js keeps saves in IndexedDB when EmulatorJS unmounts them.
 # PROXY_TO_PTHREAD=1 moves RetroArch, the GPU loop and WebGL off the page thread;
 # proxy-exports.js sends EmulatorJS's calls there. PROXY_TO_PTHREAD=0 builds the old layout.
+# The pthread pool must stay above the 12 threads a GameCube game runs at once.
 PROXY_TO_PTHREAD=${PROXY_TO_PTHREAD:-1}
 extra_flags="-sALLOW_TABLE_GROWTH=1 --pre-js $TOOLS_DIR/memfs-own-disc.js --pre-js $TOOLS_DIR/idbfs-keep-saves.js"
 [ "$PROXY_TO_PTHREAD" = 0 ] || extra_flags="$extra_flags --pre-js $TOOLS_DIR/proxy-exports.js"
 CORE_EXTENSIONS=elf,dol,gcm,iso,tgc,ciso,gcz,rvz,wia \
   EXTRA_EMCC_FLAGS="$extra_flags" PROXY_TO_PTHREAD="$PROXY_TO_PTHREAD" \
   INITIAL_HEAP=${INITIAL_HEAP:-1073741824} \
+  PTHREAD_POOL_SIZE=${PTHREAD_POOL_SIZE:-16} \
   "$TOOLS_DIR/build-core.sh" "$archive" dolphin
 
 # Sys files for EJS_externalFiles: dolphin-emu/Sys/... with no directory entries.
