@@ -132,8 +132,11 @@ constexpr bool FAST_BAT = true;
 constexpr bool DIRECT_ABI = true;
 // Block chaining: at the end of a block, look up the next block in Dolphin's fast block map and
 // tail-call it while the time slice lasts, instead of returning to C++ for every block.
-bool s_chain = true;  // switched off when the engine has no tail calls (probed once at start)
-u32 s_fast_map;       // address of JitBaseBlockCache's fast block map (fallback variant)
+// Off: iOS Safari's JavaScriptCore validates tail calls, then crashes the page once chained
+// blocks run.
+constexpr bool BLOCK_CHAINING = false;
+bool s_chain = false;  // set at start when BLOCK_CHAINING is on and the engine has tail calls
+u32 s_fast_map;        // address of JitBaseBlockCache's fast block map (fallback variant)
 constexpr bool CHAIN_EXT = true;
 constexpr bool REGION_LAZY = true;
 constexpr bool FAST_L1 = true;  // direct access to the locked cache at 0xE0000000
@@ -4179,7 +4182,7 @@ public:
         static_cast<u32>(reinterpret_cast<uintptr_t>(m_block_cache.GetFastBlockMapFallback()));
     // only the fallback map layout is handled, and chaining needs WebAssembly tail calls
     const bool tail_calls = gcw_jit_tailcall_supported() != 0;
-    s_chain = m_block_cache.GetEntryPoints() == nullptr && tail_calls;
+    s_chain = BLOCK_CHAINING && m_block_cache.GetEntryPoints() == nullptr && tail_calls;
     NOTICE_LOG_FMT(DYNA_REC, "WasmJit: tail calls {}, block chaining {}",
                    tail_calls ? "supported" : "unsupported", s_chain ? "on" : "off");
     m_reset_table = true;
