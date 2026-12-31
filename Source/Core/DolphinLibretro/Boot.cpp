@@ -15,6 +15,7 @@
 #include "Core/Config/GraphicsSettings.h"
 #include "Core/Config/MainSettings.h"
 #include "Core/Config/SYSCONFSettings.h"
+#include "Core/Config/UISettings.h"
 #include "Core/ConfigManager.h"
 #include "Core/Core.h"
 #include "Core/GeckoCodeConfig.h"
@@ -329,7 +330,9 @@ bool retro_load_game(const struct retro_game_info* game)
   UICommon::SetUserDirectory(user_dir);
   UICommon::CreateDirectories();
   UICommon::Init();
+  Libretro::Options::InitCache();
   Libretro::Log::Init();
+  Libretro::VFile::SetIsEnabled();
 
   using namespace Libretro::Options;
 
@@ -351,7 +354,7 @@ bool retro_load_game(const struct retro_game_info* game)
 
 #endif
 
-  Discord::SetDiscordPresenceEnabled(false);
+  Config::SetBase(Config::MAIN_USE_DISCORD_PRESENCE, false);
   Common::SetEnableAlert(false);
   Common::SetAbortOnPanicAlert(false);
   Common::RegisterMsgAlertHandler([](const char* caption, const char* text,

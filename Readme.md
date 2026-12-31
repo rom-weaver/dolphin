@@ -1,3 +1,23 @@
+# **Libretro notice** #
+
+This is a the libretro fork of the Dolphin emulator. It will always aim to based on upstream with specific libretro additions only.
+
+## Before creating bug reports:
+
+* Update Retroarch and try again. Download a nightly from [https://www.retroarch.com/](https://www.retroarch.com/).
+  The last Retroarch stable (v1.22.2) is missing features that this core requires. It is now too old and has bugs of its own.
+* Check that any issue that you have does not occur in the latest standalone release. If it does,
+  please create an issue using the upstream [Issue Tracker](https://bugs.dolphin-emu.org/projects/emulator/issues) with a bug report from standalone.
+* Any issue created on this repository must be accompanied with a [log](https://docs.libretro.com/guides/generating-retroarch-logs/).
+* Any PRs made to this repository must ensure that any code outside Source/Core/DolphinLibretro is protected by
+  `#ifdef __LIBRETRO__`. This makes it easier to identify specifc changes required for the libretro core from those made in the upstream emulator.
+
+## Compiling:
+
+To build the libretro Dolphin core from source follow guidelines in the [wiki](https://github.com/libretro/dolphin/wiki/Compiling).
+
+The original README now follows:
+
 # Dolphin - A GameCube and Wii Emulator
 
 [Homepage](https://dolphin-emu.org/) | [Project Site](https://github.com/dolphin-emu/dolphin) | [Buildbot](https://dolphin.ci/) | [Forums](https://forums.dolphin-emu.org/) | [Wiki](https://wiki.dolphin-emu.org/) | [GitHub Wiki](https://github.com/dolphin-emu/dolphin/wiki) | [Issue Tracker](https://bugs.dolphin-emu.org/projects/emulator/issues) | [Coding Style](https://github.com/dolphin-emu/dolphin/blob/master/Contributing.md) | [Transifex Page](https://app.transifex.com/dolphinemu/dolphin-emu/dashboard/) | [Analytics](https://mon.dolphin-emu.org/)
@@ -128,21 +148,21 @@ Usage: convert [options]... [FILE]...
 Options:
   -h, --help            show this help message and exit
   -u USER, --user=USER  User folder path, required for temporary processing
-                        files.Will be automatically created if this option is
+                        files. Will be automatically created if this option is
                         not set.
   -i FILE, --input=FILE
                         Path to disc image FILE.
   -o FILE, --output=FILE
                         Path to the destination FILE.
-  -f FORMAT, --format=FORMAT
-                        Container format to use. Default is RVZ. [iso|gcz|wia|rvz]
+  -f rvz|iso|gcz|wia, --format=rvz|iso|gcz|wia
+                        Container format to use. Default is RVZ.
   -s, --scrub           Scrub junk data as part of conversion.
   -b BLOCK_SIZE, --block_size=BLOCK_SIZE
                         Block size for GCZ/WIA/RVZ formats, as an integer.
                         Suggested value for RVZ: 131072 (128 KiB)
-  -c COMPRESSION, --compression=COMPRESSION
+  -c none|zstd|bzip2|lzma|lzma2, --compression=none|zstd|bzip2|lzma|lzma2
                         Compression method to use when converting to WIA/RVZ.
-                        Suggested value for RVZ: zstd [none|zstd|bzip|lzma|lzma2]
+                        Suggested value for RVZ: zstd
   -l COMPRESSION_LEVEL, --compression_level=COMPRESSION_LEVEL
                         Level of compression for the selected method. Ignored
                         if 'none'. Suggested value for zstd: 5
@@ -154,13 +174,13 @@ Usage: verify [options]...
 Options:
   -h, --help            show this help message and exit
   -u USER, --user=USER  User folder path, required for temporary processing
-                        files.Will be automatically created if this option is
+                        files. Will be automatically created if this option is
                         not set.
   -i FILE, --input=FILE
-                        Path to disc image FILE.
-  -a ALGORITHM, --algorithm=ALGORITHM
+                        Path to input file.
+  -a crc32|md5|sha1|rchash, --algorithm=crc32|md5|sha1|rchash
                         Optional. Compute and print the digest using the
-                        selected algorithm, then exit. [crc32|md5|sha1|rchash]
+                        selected algorithm, then exit.
 ```
 
 ```
