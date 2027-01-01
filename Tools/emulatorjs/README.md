@@ -111,9 +111,12 @@ the layouts with each other, not with a browser on a real GPU.
 
 `.github/workflows/emulatorjs-release.yml` builds, packages and publishes the core:
 
-- **Nightly:** every push to `emulatorjs-core` publishes the prerelease `emulatorjs-nightly-<commit>`.
+- **Nightly:** every push to `emulatorjs-core` publishes the prerelease `2612-nightly.<commit>`.
 - **Numbered:** in the GitHub web page, open Actions, choose "EmulatorJS core release" and choose "Run workflow"
-  on `emulatorjs-core`. It publishes `emulatorjs-v<version>`. An empty version takes the next patch version.
+  on `emulatorjs-core`. It publishes `2612-rw.<number>`. An empty number takes the next one.
+
+`2612` is the Dolphin release the branch is based on. The workflow reads it from the branch's history, so
+merging a newer Dolphin release changes it and restarts the numbers at 1.
 
 It never replaces published files, because rom-weaver pins their checksums. It does not run the boot test.
 Pushing a tag does not start it.
