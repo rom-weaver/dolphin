@@ -1,7 +1,8 @@
 # Builds the Dolphin EmulatorJS core and publishes it as a GitHub release.
 #
-# - Every push to emulatorjs-core publishes a prerelease, emulatorjs-nightly-<commit>.
-# - Run workflow (workflow_dispatch) publishes a numbered release, emulatorjs-v<version>.
+# - Every push to emulatorjs-core publishes a prerelease, <upstream>-nightly.<commit>.
+# - Run workflow (workflow_dispatch) publishes a numbered release, <upstream>-rw.<number>.
+# <upstream> is the newest upstream release in the branch's history, so an upstream merge updates it.
 #
 # Published files are never replaced, because rom-weaver pins their checksums.
 # The headless boot test is not run here; it needs a test disc that is not in the repository.
@@ -12,8 +13,8 @@ on:
     branches: [emulatorjs-core]
   workflow_dispatch:
     inputs:
-      version:
-        description: Version such as 0.1.14. Leave empty for the next patch version.
+      number:
+        description: Release number, the N in <upstream version>-rw.N. Leave empty for the next one.
         required: false
         default: ''
 
@@ -44,28 +45,34 @@ jobs:
         id: tag
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ inputs.version }}
+          NUMBER: ${{ inputs.number }}
         run: |
-          prefix='emulatorjs-v'
-          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$prefix" --jq '.[].ref')
-          last=$(sed "s|^refs/tags/$prefix||" <<<"$tags" | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
+          # The newest upstream release in this commit's history is the version the fork is based on.
+          git init -q --bare "$RUNNER_TEMP/history"
+          cd "$RUNNER_TEMP/history"
+          git fetch -q --no-tags --filter=tree:0 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git fetch -q --no-tags --filter=tree:0 "https://github.com/dolphin-emu/dolphin.git" 'refs/tags/2*:refs/tags/2*'
+          base=$(git describe --tags --abbrev=0 --exclude '*-*' "$GITHUB_SHA")
           if [ "$GITHUB_EVENT_NAME" = push ]; then
-            tag="emulatorjs-nightly-${GITHUB_SHA::7}"
+            tag="$base-nightly.${GITHUB_SHA::7}"
           else
-            if [ -z "$VERSION" ]; then
-              [ -n "$last" ] || { echo "::error::No numbered release found; enter a version"; exit 1; }
-              VERSION="${last%.*}.$((${last##*.} + 1))"
+            tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$base-rw." --jq '.[].ref')
+            if [ -z "$NUMBER" ]; then
+              last=$(grep -oE '[0-9]+$' <<<"$tags" | sort -n | tail -n 1 || true)
+              NUMBER=$((${last:-0} + 1))
             fi
-            [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Invalid version: $VERSION"; exit 1; }
-            tag="$prefix$VERSION"
+            [[ "$NUMBER" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Invalid release number: $NUMBER"; exit 1; }
+            tag="$base-rw.$NUMBER"
             if grep -qxF "refs/tags/$tag" <<<"$tags"; then
               echo "::error::$tag exists already; published files are never replaced"
               exit 1
             fi
           fi
+          # Release notes start at the latest numbered release, also across upstream versions.
+          previous=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null) || previous=
           {
             echo "tag=$tag"
-            echo "previous=${last:+$prefix$last}"
+            echo "previous=$previous"
           } >>"$GITHUB_OUTPUT"
           echo "Tag: $tag" >>"$GITHUB_STEP_SUMMARY"
 
@@ -173,7 +180,7 @@ jobs:
             exit 0
           fi
           run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          args=(--target "$GITHUB_SHA" --title "$TAG" --generate-notes
+          args=(--target "$GITHUB_SHA" --title "Dolphin $TAG" --generate-notes
             --notes "Dolphin libretro core for EmulatorJS 4.2.3, built from $GITHUB_SHA by $run_url. The headless boot test did not run for this build.")
           [ -z "$PREVIOUS" ] || args+=(--notes-start-tag "$PREVIOUS")
           if [ "$GITHUB_EVENT_NAME" = push ]; then args+=(--prerelease); else args+=(--latest); fi
