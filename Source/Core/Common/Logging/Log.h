@@ -91,6 +91,23 @@ constexpr auto MAX_EFFECTIVE_LOGLEVEL = Common::Log::LogLevel::LDEBUG;
 constexpr auto MAX_EFFECTIVE_LOGLEVEL = Common::Log::LogLevel::LINFO;
 #endif  // logging
 
+#if defined(__EMSCRIPTEN__)
+// A web page has no debug build to switch to. So its release build has the debug lines of the log types
+// that say what a game waits for. The types that log every draw, memory access or interrupt stay out.
+constexpr auto MAX_CONFIG_LOGLEVEL = LogLevel::LDEBUG;
+constexpr bool IsLogBuiltIn(LogType type, LogLevel level)
+{
+  return level <= MAX_EFFECTIVE_LOGLEVEL || type == LogType::BOOT || type == LogType::COMMON ||
+         type == LogType::DISCIO || type == LogType::DVDINTERFACE || type == LogType::HOST_GPU;
+}
+#else
+constexpr auto MAX_CONFIG_LOGLEVEL = MAX_EFFECTIVE_LOGLEVEL;
+constexpr bool IsLogBuiltIn(LogType, LogLevel level)
+{
+  return level <= MAX_EFFECTIVE_LOGLEVEL;
+}
+#endif
+
 static const char LOG_LEVEL_TO_CHAR[7] = "-NEWID";
 
 void GenericLogFmtImpl(LogLevel level, LogType type, const char* file, int line,
@@ -119,7 +136,7 @@ void GenericLogFmt(LogLevel level, LogType type, const char* file, int line, con
 #define GENERIC_LOG_FMT(t, v, format, ...)                                                         \
   do                                                                                               \
   {                                                                                                \
-    if (v <= Common::Log::MAX_EFFECTIVE_LOGLEVEL)                                                  \
+    if (Common::Log::IsLogBuiltIn(t, v))                                                           \
     {                                                                                              \
       /* Use a macro-like name to avoid shadowing warnings */                                      \
       constexpr auto GENERIC_LOG_FMT_N = Common::CountFmtReplacementFields(format);                \
