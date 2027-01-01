@@ -233,7 +233,7 @@ void LogManager::SetConfigLogLevel(const LogLevel level)
 void LogManager::SetEffectiveLogLevel()
 {
   const LogLevel clamped_level =
-      std::clamp(Config::Get(LOGGER_VERBOSITY), LogLevel::LNOTICE, MAX_EFFECTIVE_LOGLEVEL);
+      std::clamp(Config::Get(LOGGER_VERBOSITY), LogLevel::LNOTICE, MAX_CONFIG_LOGLEVEL);
   m_effective_level.store(clamped_level, std::memory_order_relaxed);
 }
 

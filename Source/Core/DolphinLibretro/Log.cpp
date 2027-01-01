@@ -48,52 +48,56 @@ void Shutdown()
   logListener.reset();
 }
 
+void ApplyLevel()
+{
+  using Common::Log::LogType;
+  namespace Option = Libretro::Options::main_interface;
+
+#if defined(_DEBUG)
+  constexpr auto level = Common::Log::LogLevel::LDEBUG;
+#else
+  const auto level = static_cast<Common::Log::LogLevel>(Libretro::Options::GetCached<int>(
+      Option::LOG_LEVEL, static_cast<int>(Common::Log::LogLevel::LINFO)));
+#endif
+  auto* const manager = Common::Log::LogManager::GetInstance();
+  manager->SetConfigLogLevel(level);
+
+  const auto enable = [manager](LogType type, const char* option, bool enabled) {
+    manager->SetEnable(type, Libretro::Options::GetCached<bool>(option, enabled));
+  };
+  enable(LogType::BOOT, Option::LOG_BOOT, true);
+  enable(LogType::CORE, Option::LOG_CORE, true);
+  enable(LogType::VIDEO, Option::LOG_VIDEO, true);
+  enable(LogType::COMMON, Option::LOG_COMMON, true);
+  enable(LogType::HOST_GPU, Option::LOG_HOST_GPU, false);
+  enable(LogType::MEMMAP, Option::LOG_MEMMAP, false);
+  enable(LogType::DSPINTERFACE, Option::LOG_DSPINTERFACE, false);
+  enable(LogType::DSPHLE, Option::LOG_DSPHLE, false);
+  enable(LogType::DSPLLE, Option::LOG_DSPLLE, false);
+  enable(LogType::DSP_MAIL, Option::LOG_DSP_MAIL, false);
+
+#if defined(__EMSCRIPTEN__)
+  // What the game itself prints, such as the reason why it stops.
+  manager->SetEnable(LogType::OSREPORT, true);
+  manager->SetEnable(LogType::OSREPORT_HLE, true);
+
+  // What a game that stays black last did: the files it read, its disc commands and its sound program.
+  if (level == Common::Log::LogLevel::LDEBUG)
+  {
+    for (const LogType type :
+         {LogType::DISCIO, LogType::DSPHLE, LogType::DVDINTERFACE, LogType::DYNA_REC,
+          LogType::EXPANSIONINTERFACE, LogType::FILEMON, LogType::HOST_GPU, LogType::MEMMAP,
+          LogType::OSHLE, LogType::POWERPC, LogType::PROCESSORINTERFACE, LogType::SERIALINTERFACE})
+    {
+      manager->SetEnable(type, true);
+    }
+  }
+#endif
+}
+
 LogListener::LogListener(retro_log_printf_t log) : m_log(log)
 {
-  Common::Log::LogManager::GetInstance()->SetConfigLogLevel(
-    static_cast<Common::Log::LogLevel>(
-        Libretro::Options::GetCached<int>(
-            Libretro::Options::main_interface::LOG_LEVEL, static_cast<int>(Common::Log::LogLevel::LINFO))));
-
-  Common::Log::LogManager::GetInstance()->SetEnable(
-    Common::Log::LogType::BOOT,
-    Libretro::Options::GetCached<bool>(Libretro::Options::main_interface::LOG_BOOT, true));
-
-  Common::Log::LogManager::GetInstance()->SetEnable(
-    Common::Log::LogType::CORE,
-    Libretro::Options::GetCached<bool>(Libretro::Options::main_interface::LOG_CORE, true));
-
-  Common::Log::LogManager::GetInstance()->SetEnable(
-    Common::Log::LogType::VIDEO,
-    Libretro::Options::GetCached<bool>(Libretro::Options::main_interface::LOG_VIDEO, true));
-
-  Common::Log::LogManager::GetInstance()->SetEnable(
-    Common::Log::LogType::COMMON,
-    Libretro::Options::GetCached<bool>(Libretro::Options::main_interface::LOG_COMMON, true));
-
-  Common::Log::LogManager::GetInstance()->SetEnable(
-    Common::Log::LogType::HOST_GPU,
-    Libretro::Options::GetCached<bool>(Libretro::Options::main_interface::LOG_HOST_GPU, false));
-
-  Common::Log::LogManager::GetInstance()->SetEnable(
-    Common::Log::LogType::MEMMAP,
-    Libretro::Options::GetCached<bool>(Libretro::Options::main_interface::LOG_MEMMAP, false));
-
-  Common::Log::LogManager::GetInstance()->SetEnable(
-    Common::Log::LogType::DSPINTERFACE,
-    Libretro::Options::GetCached<bool>(Libretro::Options::main_interface::LOG_DSPINTERFACE, false));
-
-  Common::Log::LogManager::GetInstance()->SetEnable(
-    Common::Log::LogType::DSPHLE,
-    Libretro::Options::GetCached<bool>(Libretro::Options::main_interface::LOG_DSPHLE, false));
-
-  Common::Log::LogManager::GetInstance()->SetEnable(
-    Common::Log::LogType::DSPLLE,
-    Libretro::Options::GetCached<bool>(Libretro::Options::main_interface::LOG_DSPLLE, false));
-
-  Common::Log::LogManager::GetInstance()->SetEnable(
-    Common::Log::LogType::DSP_MAIL,
-    Libretro::Options::GetCached<bool>(Libretro::Options::main_interface::LOG_DSP_MAIL, false));
+  ApplyLevel();
 }
 
 LogListener::~LogListener()
@@ -112,18 +116,18 @@ void LogListener::Log(Common::Log::LogLevel level, const char* text)
   switch (level)
   {
   case Common::Log::LogLevel::LDEBUG:
-    m_log(RETRO_LOG_DEBUG, text);
+    m_log(RETRO_LOG_DEBUG, "%s", text);
     break;
   case Common::Log::LogLevel::LWARNING:
-    m_log(RETRO_LOG_WARN, text);
+    m_log(RETRO_LOG_WARN, "%s", text);
     break;
   case Common::Log::LogLevel::LERROR:
-    m_log(RETRO_LOG_ERROR, text);
+    m_log(RETRO_LOG_ERROR, "%s", text);
     break;
   case Common::Log::LogLevel::LNOTICE:
   case Common::Log::LogLevel::LINFO:
   default:
-    m_log(RETRO_LOG_INFO, text);
+    m_log(RETRO_LOG_INFO, "%s", text);
     break;
   }
 #if defined(ANDROID) && defined(_DEBUG)

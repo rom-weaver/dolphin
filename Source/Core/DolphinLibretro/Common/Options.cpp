@@ -430,7 +430,7 @@ static struct retro_core_option_v2_definition option_defs[] = {
       { "2", "Error" },   // Critical errors
       { "3", "Warning" }, // Something is suspicious.
       { "4", "Info" },    // General information
-#if defined(_DEBUG) || defined(DEBUGFAST)
+#if defined(_DEBUG) || defined(DEBUGFAST) || defined(__EMSCRIPTEN__)
       { "5", "Debug" },   // Detailed debugging - might make things slow
 #endif
       { nullptr,   nullptr }

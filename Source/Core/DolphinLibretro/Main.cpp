@@ -543,14 +543,7 @@ void retro_run(void)
   Libretro::FrameTiming::CheckForFastForwarding();
   if (Libretro::Options::IsUpdated(Libretro::Options::main_interface::LOG_LEVEL))
   {
-#if defined(_DEBUG)
-    Common::Log::LogManager::GetInstance()->SetConfigLogLevel(Common::Log::LogLevel::LDEBUG);
-#else
-    Common::Log::LogManager::GetInstance()->SetConfigLogLevel(
-      static_cast<Common::Log::LogLevel>(
-        Libretro::Options::GetCached<int>(
-          Libretro::Options::main_interface::LOG_LEVEL, static_cast<int>(Common::Log::LogLevel::LINFO))));
-#endif
+    Libretro::Log::ApplyLevel();
   }
 
   if (Libretro::Options::IsUpdated(Libretro::Options::core::CPU_CLOCK_RATE))

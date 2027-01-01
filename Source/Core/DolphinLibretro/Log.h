@@ -10,6 +10,8 @@ namespace Log
 {
 void Init();
 void Shutdown();
+/// Sets the log level and the log types from the core options.
+void ApplyLevel();
 retro_log_level GetRetroLogLevel(Common::Log::LogLevel level);
 retro_log_level GetRetroLogLevelForMsgType(Common::MsgType level);
 void DoLogFrontEnd(retro_log_level level, const char* text, unsigned int duration);
