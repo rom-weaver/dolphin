@@ -109,9 +109,14 @@ the layouts with each other, not with a browser on a real GPU.
 
 ## Make a release
 
-CI does this for you. Push a tag that starts with `emulatorjs-v` (or publish a release for a new tag of that
-name in the GitHub web page), and `.github/workflows/emulatorjs-release.yml` builds that commit, packages it and
-uploads the assets to the release. It does not run the boot test.
+`.github/workflows/emulatorjs-release.yml` builds, packages and publishes the core:
+
+- **Nightly:** every push to `emulatorjs-core` publishes the prerelease `emulatorjs-nightly-<commit>`.
+- **Numbered:** in the GitHub web page, open Actions, choose "EmulatorJS core release" and choose "Run workflow"
+  on `emulatorjs-core`. It publishes `emulatorjs-v<version>`. An empty version takes the next patch version.
+
+It never replaces published files, because rom-weaver pins their checksums. It does not run the boot test.
+Pushing a tag does not start it.
 
 By hand:
 

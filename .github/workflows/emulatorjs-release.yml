@@ -1,35 +1,88 @@
 # Builds the Dolphin EmulatorJS core and publishes it as a GitHub release.
 #
-# Start it by pushing a tag that begins with emulatorjs-v, for example:
-#   git tag emulatorjs-v0.1.2 <commit> && git push origin emulatorjs-v0.1.2
-# or by publishing a release for a new emulatorjs-v... tag in the GitHub web page.
-# The job builds the tagged commit (Tools/emulatorjs/README.md, "Make a release"),
-# creates the release if it does not exist yet, and uploads the assets to it.
+# - Every push to emulatorjs-core publishes a prerelease, emulatorjs-nightly-<commit>.
+# - Run workflow (workflow_dispatch) publishes a numbered release, emulatorjs-v<version>.
+#
+# Published files are never replaced, because rom-weaver pins their checksums.
 # The headless boot test is not run here; it needs a test disc that is not in the repository.
 name: EmulatorJS core release
 
 on:
   push:
-    tags: ['emulatorjs-v*']
+    branches: [emulatorjs-core]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version such as 0.1.14. Leave empty for the next patch version.
+        required: false
+        default: ''
 
-permissions:
-  contents: write
+permissions: {}
 
+# One group per commit, so a later merge never cancels or replaces an earlier nightly.
 concurrency:
-  group: emulatorjs-release-${{ github.ref_name }}
+  group: core-release-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || 'numbered' }}
   cancel-in-progress: false
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  release:
+  plan:
+    name: Choose the tag
+    if: github.repository == 'rom-weaver/dolphin' && github.ref == 'refs/heads/emulatorjs-core'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      previous: ${{ steps.tag.outputs.previous }}
+    steps:
+      - name: Choose the tag
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          prefix='emulatorjs-v'
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$prefix" --jq '.[].ref')
+          last=$(sed "s|^refs/tags/$prefix||" <<<"$tags" | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            tag="emulatorjs-nightly-${GITHUB_SHA::7}"
+          else
+            if [ -z "$VERSION" ]; then
+              [ -n "$last" ] || { echo "::error::No numbered release found; enter a version"; exit 1; }
+              VERSION="${last%.*}.$((${last##*.} + 1))"
+            fi
+            [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Invalid version: $VERSION"; exit 1; }
+            tag="$prefix$VERSION"
+            if grep -qxF "refs/tags/$tag" <<<"$tags"; then
+              echo "::error::$tag exists already; published files are never replaced"
+              exit 1
+            fi
+          fi
+          {
+            echo "tag=$tag"
+            echo "previous=${last:+$prefix$last}"
+          } >>"$GITHUB_OUTPUT"
+          echo "Tag: $tag" >>"$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: Build the core
+    needs: plan
     runs-on: ubuntu-24.04
     timeout-minutes: 240
+    permissions:
+      contents: read
     env:
-      TAG: ${{ github.ref_name }}
       EMSDK_VERSION: '3.1.74'
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Fetch submodules
         # Qt and FFmpeg-bin are desktop-only and large; the libretro build does not read them.
@@ -50,7 +103,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build p7zip-full zip
 
       - name: Cache emsdk
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ejs-deps/emsdk
           key: emsdk-${{ runner.os }}-${{ env.EMSDK_VERSION }}
@@ -80,35 +133,48 @@ jobs:
 
       - name: Package the release
         run: |
-          Tools/emulatorjs/package-release.sh "$OUT_DIR" "$OUT_DIR/release"
-          grep -q "/tree/$GITHUB_SHA\$" "$OUT_DIR/release/SOURCE" \
-            || { echo "SOURCE does not name $GITHUB_SHA" >&2; cat "$OUT_DIR/release/SOURCE" >&2; exit 1; }
+          Tools/emulatorjs/package-release.sh "$OUT_DIR" "$RUNNER_TEMP/release"
+          grep -q "/tree/$GITHUB_SHA\$" "$RUNNER_TEMP/release/SOURCE" \
+            || { echo "SOURCE does not name $GITHUB_SHA" >&2; cat "$RUNNER_TEMP/release/SOURCE" >&2; exit 1; }
 
-      - name: Keep the assets with the run
-        uses: actions/upload-artifact@v4
+      - name: Keep the release files with the run
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ env.TAG }}
-          path: ${{ runner.temp }}/ejs-out/release/
+          name: release-files
+          path: ${{ runner.temp }}/release/
           if-no-files-found: error
 
+  publish:
+    name: Publish the release
+    needs: [plan, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download the release files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: release
+
       - name: Publish
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          PREVIOUS: ${{ needs.plan.outputs.previous }}
         run: |
-          rel="$OUT_DIR/release"
-          created=0
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            {
-              echo "Dolphin libretro core for EmulatorJS 4.2.3, built by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID."
-              echo
-              cat "$rel/SOURCE"
-              echo
-              echo 'The headless boot test did not run for this build.'
-            } >"$RUNNER_TEMP/notes.md"
-            gh release create "$TAG" --verify-tag --draft --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
-            created=1
+          sha256sum -c SHA256SUMS
+          # A rerun keeps the release that exists: other projects pin its checksums.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "$TAG exists already."
+            exit 0
           fi
-          gh release upload "$TAG" --clobber \
-            "$rel/dolphin-thread-wasm.data" "$rel/dolphin.json" "$rel/dolphin-sys.zip" \
-            "$rel/NOTICE" "$rel/THIRD_PARTY_NOTICES" "$rel/SOURCE" "$rel/SHA256SUMS"
-          if [ "$created" = 1 ]; then gh release edit "$TAG" --draft=false; fi
-          echo "published $TAG:"
-          cat "$rel/SHA256SUMS"
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          args=(--target "$GITHUB_SHA" --title "$TAG" --generate-notes
+            --notes "Dolphin libretro core for EmulatorJS 4.2.3, built from $GITHUB_SHA by $run_url. The headless boot test did not run for this build.")
+          [ -z "$PREVIOUS" ] || args+=(--notes-start-tag "$PREVIOUS")
+          if [ "$GITHUB_EVENT_NAME" = push ]; then args+=(--prerelease); else args+=(--latest); fi
+          gh release create "$TAG" ./* "${args[@]}"
